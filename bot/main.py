@@ -12,7 +12,6 @@ from telegram.ext import (
     CallbackQueryHandler,
     CommandHandler,
     ContextTypes,
-    Defaults,
     MessageHandler,
     filters,
 )
@@ -59,7 +58,28 @@ def format_portion(hook: str, portion: list[dict], question: str) -> list[str]:
 class CoranBot:
     def __init__(self, cfg: config_mod.Config, db: DB, quran: Quran):
         self.cfg, self.db, self.q = cfg, db, quran
-        self.tz = ZoneInfo(cfg.tz)
+
+    # Ciudad y zona horaria: las de /ciudad si existen, si no las del .env
+    @property
+    def tz(self) -> ZoneInfo:
+        try:
+            return ZoneInfo(self.db.get("tz") or self.cfg.tz)
+        except Exception:
+            return ZoneInfo(self.cfg.tz)
+
+    def city(self) -> tuple[str, str]:
+        return self.db.get("city") or self.cfg.city, self.db.get("country") or self.cfg.country
+
+    async def fetch_fajr(self, day):
+        city, country = self.city()
+        fajr, tzname = await prayer.fajr_time(day, city, country, prayer.method_for(country, self.cfg.prayer_method))
+        if tzname and tzname != self.db.get("tz"):
+            try:
+                ZoneInfo(tzname)
+                self.db.set("tz", tzname)
+            except Exception:
+                pass
+        return fajr
 
     # ---------- utilidades ----------
     def now(self) -> datetime:
@@ -204,7 +224,10 @@ class CoranBot:
             return
         for job in jq.get_jobs_by_name("daily"):
             job.schedule_removal()
-        fajr = await prayer.fajr_time(today, self.cfg.city, self.cfg.country, self.cfg.prayer_method)
+        fajr = await self.fetch_fajr(today)
+        today = self.now().date()  # por si ha cambiado la zona horaria
+        if self.db.daily_for_day(today.isoformat()):
+            return
         when = prayer.send_time(today, fajr, self.cfg.fajr_offset_min, self.cfg.fallback_time, self.tz)
         now = self.now()
         if when <= now:
@@ -226,14 +249,14 @@ class CoranBot:
         name = self.cfg.user_name
         await update.message.reply_text(
             f"Bismillah, {esc(name)}.\n\n"
-            f"Cada día, unos {self.cfg.fajr_offset_min} min después de Fajr ({esc(self.cfg.city)}), te llega tu porción "
+            f"Cada día, unos {self.cfg.fajr_offset_min} min después de Fajr ({esc(self.city()[0])}), te llega tu porción "
             "del Corán aquí mismo. Leer el mensaje ya es cumplir. Avanzas en orden por el mushaf.\n\n"
             "• <b>✅ Leído</b>: cuenta la racha y avanza.\n"
             "• <b>💡 Explícamela</b>: la idea central en palabras sencillas.\n"
             "• <b>➕ Una más</b>: si te quedas con ganas.\n\n"
             "Escríbeme cuando quieras cómo vas (trabajo, estrés, familia…). "
             "Lo uso para que los mensajes te hablen a ti.\n\n"
-            "/ahora · /progreso · /posicion 2:255 · /ayuda",
+            "/ahora · /progreso · /ciudad · /posicion 2:255 · /ayuda",
             parse_mode=HTML,
         )
         context.job_queue.run_once(self.schedule_today, when=2)
@@ -283,6 +306,33 @@ class CoranBot:
         st = self.stats()
         await update.message.reply_text(f"Hecho. Seguimos desde {s}:{a} (khatma al {st['khatma']}%).")
 
+    async def cmd_ciudad(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if not self.allowed(update):
+            return
+        raw = " ".join(context.args)
+        if "," not in raw:
+            city, country = self.city()
+            await update.message.reply_text(
+                f"Ahora mismo: {city}, {country}.\nPara cambiar: /ciudad Tetouan, Morocco"
+            )
+            return
+        city, country = (x.strip() for x in raw.split(",", 1))
+        fajr, tzname = await prayer.fajr_time(
+            self.now().date(), city, country, prayer.method_for(country, self.cfg.prayer_method)
+        )
+        if not fajr:
+            await update.message.reply_text("No encuentro esa ciudad. Prueba en inglés: /ciudad Tetouan, Morocco")
+            return
+        self.db.set("city", city)
+        self.db.set("country", country)
+        if tzname:
+            self.db.set("tz", tzname)
+        await update.message.reply_text(
+            f"Hecho: {city}, {country} ({tzname or self.cfg.tz}).\n"
+            f"Fajr hoy: {fajr.strftime('%H:%M')}. Tu porción llegará unos {self.cfg.fajr_offset_min} min después."
+        )
+        context.job_queue.run_once(self.schedule_today, when=1)
+
     async def cmd_ayuda(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if not self.allowed(update):
             return
@@ -290,6 +340,7 @@ class CoranBot:
             "/ahora — te mando la porción ya\n"
             "/progreso — racha, khatma y hasanat\n"
             "/posicion 18:1 — saltar a una aleya\n"
+            "/ciudad Tetouan, Morocco — cambiar ciudad (horario de Fajr)\n"
             "/contexto texto — cuéntame qué estás viviendo\n"
             "También puedes escribirme sin comando: lo guardo como contexto "
             "(o como tu reflexión si acabas de leer)."
@@ -388,6 +439,7 @@ class CoranBot:
                 BotCommand("ahora", "Mándame la porción ya"),
                 BotCommand("progreso", "Racha, khatma y hasanat"),
                 BotCommand("contexto", "Cuéntame qué estás viviendo"),
+                BotCommand("ciudad", "Cambiar ciudad (ej. Tetouan, Morocco)"),
                 BotCommand("posicion", "Saltar a una aleya (ej. 18:1)"),
                 BotCommand("ayuda", "Cómo funciona"),
             ]
@@ -402,7 +454,6 @@ def build_app(cfg: config_mod.Config) -> Application:
     app = (
         Application.builder()
         .token(cfg.telegram_token)
-        .defaults(Defaults(tzinfo=bot.tz))
         .post_init(bot.post_init)
         .build()
     )
@@ -411,11 +462,11 @@ def build_app(cfg: config_mod.Config) -> Application:
     app.add_handler(CommandHandler("progreso", bot.cmd_progreso))
     app.add_handler(CommandHandler("contexto", bot.cmd_contexto))
     app.add_handler(CommandHandler("posicion", bot.cmd_posicion))
+    app.add_handler(CommandHandler("ciudad", bot.cmd_ciudad))
     app.add_handler(CommandHandler("ayuda", bot.cmd_ayuda))
     app.add_handler(CallbackQueryHandler(bot.on_button))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, bot.on_text))
-    app.job_queue.run_daily(bot.schedule_today, time=time(0, 5, tzinfo=bot.tz), name="planner")
-    app.job_queue.run_once(bot.schedule_today, when=5)
+    app.job_queue.run_repeating(bot.schedule_today, interval=3600, first=5, name="planner")
     app.bot_data["coran"] = bot
     return app
 

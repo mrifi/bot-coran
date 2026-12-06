@@ -190,7 +190,7 @@ def test_schedule_today(bot, monkeypatch):
     from bot import prayer
 
     async def fajr(*a):
-        return time(6, 40)
+        return time(6, 40), None
 
     monkeypatch.setattr(prayer, "fajr_time", fajr)
     jq = FakeJQ()
@@ -212,3 +212,24 @@ def test_schedule_today(bot, monkeypatch):
     asyncio.run(bot.schedule_today(SimpleNamespace(job_queue=jq2)))
     assert len(jq2.get_jobs_by_name(f"followup-{did}")) <= 1
     assert not jq2.get_jobs_by_name("daily")
+
+
+def test_city_command_and_tz(bot, monkeypatch):
+    from bot import prayer
+
+    calls = []
+
+    async def fajr(day, city, country, method):
+        calls.append((city, country, method))
+        return time(5, 41), "Africa/Casablanca"
+
+    monkeypatch.setattr(prayer, "fajr_time", fajr)
+    replies = []
+    msg = SimpleNamespace(reply_text=lambda t: replies.append(t) or asyncio.sleep(0))
+    jq = FakeJQ()
+    upd = SimpleNamespace(effective_user=SimpleNamespace(id=1), message=msg)
+    ctx = SimpleNamespace(args=["Tetouan,", "Morocco"], job_queue=jq)
+    asyncio.run(bot.cmd_ciudad(upd, ctx))
+    assert calls[-1] == ("Tetouan", "Morocco", 21)
+    assert bot.city() == ("Tetouan", "Morocco") and str(bot.tz) == "Africa/Casablanca"
+    assert "05:41" in replies[-1]

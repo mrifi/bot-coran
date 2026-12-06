@@ -8,7 +8,8 @@ Bot privado de Telegram que te manda cada día tu porción del Corán unos minut
 - **Personalizado**: lo que le escribas al bot (cómo vas, qué te preocupa) y tus reflexiones se usan para elegir cómo hablarte.
 - **Segundo aviso** si no la has leído en 5 horas, con otro ángulo y nunca después de las 22:00.
 - **Botones**: ✅ Leído · 💡 Explícamela (resumen sencillo, no sustituye a un tafsir) · ➕ Una más.
-- **Comandos**: /ahora · /progreso · /posicion 18:1 · /contexto · /ayuda
+- **Comandos**: /ahora · /progreso · /ciudad Tetouan, Morocco · /posicion 18:1 · /contexto · /ayuda
+- **De viaje**: `/ciudad` cambia la ciudad desde Telegram; la zona horaria y el método de cálculo (p. ej. Marruecos) se ajustan solos.
 
 Si la IA falla o no hay clave, usa textos de reserva y el bot sigue funcionando.
 
