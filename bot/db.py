@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import sqlite3
 from datetime import datetime
 
@@ -15,6 +17,12 @@ CREATE TABLE IF NOT EXISTS deliveries (
     sent_at TEXT NOT NULL,
     read_at TEXT,
     followup_sent INTEGER DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS seen (
+    kind TEXT NOT NULL,
+    item TEXT NOT NULL,
+    ts TEXT NOT NULL,
+    PRIMARY KEY (kind, item)
 );
 CREATE TABLE IF NOT EXISTS notes (
     id INTEGER PRIMARY KEY,
@@ -97,6 +105,17 @@ class DB:
                 break
             n += 1
         return n
+
+    # ---- vistos (para no repetir hadices/duas) ----
+    def add_seen(self, kind: str, item: str, now: datetime) -> None:
+        self.conn.execute(
+            "INSERT OR REPLACE INTO seen(kind, item, ts) VALUES(?,?,?)", (kind, str(item), now.isoformat())
+        )
+        self.conn.commit()
+
+    def seen(self, kind: str) -> set[str]:
+        rows = self.conn.execute("SELECT item FROM seen WHERE kind=?", (kind,)).fetchall()
+        return {r["item"] for r in rows}
 
     # ---- notes ----
     def add_note(self, kind: str, text: str, now: datetime) -> None:

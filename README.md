@@ -8,7 +8,10 @@ Bot privado de Telegram que te manda cada día tu porción del Corán unos minut
 - **Personalizado**: lo que le escribas al bot (cómo vas, qué te preocupa) y tus reflexiones se usan para elegir cómo hablarte.
 - **Segundo aviso** si no la has leído en 5 horas, con otro ángulo y nunca después de las 22:00.
 - **Botones**: ✅ Leído · 💡 Explícamela (resumen sencillo, no sustituye a un tafsir) · ➕ Más (otra porción del mismo tamaño).
-- **Comandos**: /ahora · /progreso · /porcion · /ciudad Tetouan, Morocco · /posicion 18:1 · /contexto · /ayuda
+- **/hadiz**: un hadiz con texto árabe, traducción revisada, dalil (quién lo registró y grado) y botón de explicación de sabios. Fuente: [HadeethEnc](https://hadeethenc.com/es).
+- **/dua**: duas del Corán y de la Sunna por tema (rizq, protección, perdón y salvación, hidaya, ansiedad, salud, familia), siempre con su dalil.
+- **Sin texto religioso inventado**: hadices y duas salen de fuentes verificadas, nunca de la IA.
+- **Comandos**: /ahora · /progreso · /hadiz · /dua · /porcion · /ciudad Tetouan, Morocco · /posicion 18:1 · /contexto · /ayuda
 - **De viaje**: `/ciudad` cambia la ciudad desde Telegram; la zona horaria y el método de cálculo (p. ej. Marruecos) se ajustan solos.
 
 Si la IA falla o no hay clave, usa textos de reserva y el bot sigue funcionando.
@@ -67,6 +70,7 @@ Los datos (racha, progreso, notas) se guardan en `./data/bot.db`.
 
 - Texto y traducciones: [api.alquran.cloud](https://alquran.cloud/api)
 - Horarios de rezo: [api.aladhan.com](https://aladhan.com/prayer-times-api)
+- Hadices y duas de la Sunna: [HadeethEnc.com](https://hadeethenc.com/es) (Enciclopedia de Hadices Traducidos)
 - El conteo de letras y hasanat es aproximado (letras árabes sin harakat).
 
 ## Tests

@@ -260,3 +260,97 @@ def test_porcion_command_and_long_split(bot):
     joined = "".join(msgs)
     assert joined.count("palabra") == 120 * len(big)  # nada cortado
     assert msgs[-1].endswith("</i>")
+
+
+# ---------- hadices y duas (HadeethEnc simulado) ----------
+FAKE_HADEETH = {
+    "1": {"id": "1", "title": "Súplica de sustento", "hadeeth": "Oh Al-lah, te pido un sustento halal y bueno.",
+          "hadeeth_ar": "اللهم إني أسألك رزقا طيبا", "attribution": "Registrado por Ibn Mayah", "grade": "Auténtico",
+          "explanation": "Explicación <de> prueba.", "hints": ["Beneficio 1", "Beneficio 2"]},
+    "2": {"id": "2", "title": "Refugio", "hadeeth": "Me refugio en Al-lah del mal de lo que ha creado.",
+          "hadeeth_ar": "أعوذ بكلمات الله", "attribution": "Registrado por Muslim", "grade": "Auténtico",
+          "explanation": "Otra explicación.", "hints": []},
+    "3": {"id": "3", "title": "Hadiz", "hadeeth": "Las acciones son según las intenciones.",
+          "hadeeth_ar": "إنما الأعمال بالنيات", "attribution": "Hadiz acordado", "grade": "Auténtico",
+          "explanation": "Sobre la intención.", "hints": ["Purifica tu intención"]},
+}
+
+
+def fake_get(fail=False):
+    async def _get(self, path, **params):
+        if fail:
+            raise RuntimeError("sin red")
+        if path == "/hadeeths/list/":
+            ids = {"313": ["1", "2"], "307": ["2"], "5": ["3"], "3": ["3"]}.get(params["category_id"], [])
+            return {"data": [{"id": i} for i in ids], "meta": {"last_page": "1"}}
+        return FAKE_HADEETH[params["id"]]
+    return _get
+
+
+def test_quran_dua_refs_exist_in_real_mushaf():
+    from bot.hadeeth import QURAN_DUAS
+    real = [7, 286, 200, 176, 120, 165, 206, 75, 129, 109, 123, 111, 43, 52, 99, 128, 111, 110, 98, 135, 112, 78,
+            118, 64, 77, 227, 93, 88, 69, 60, 34, 30, 73, 54, 45, 83, 182, 88, 75, 85, 54, 53, 89, 59, 37, 35, 38,
+            29, 18, 45, 60, 49, 62, 55, 78, 96, 29, 22, 24, 13, 14, 11, 11, 18, 12, 12, 30, 52, 52, 44, 28, 28, 20,
+            56, 40, 31, 50, 40, 46, 42, 29, 19, 36, 25, 22, 17, 19, 26, 30, 20, 15, 21, 11, 8, 8, 19, 5, 8, 8, 11,
+            11, 8, 3, 9, 5, 4, 7, 3, 6, 3, 5, 4, 5, 6]
+    assert sum(real) == TOTAL_AYAT
+    for s, a, b, themes in QURAN_DUAS:
+        assert 1 <= a <= b <= real[s - 1], (s, a, b)
+        assert themes
+
+
+def test_themes_for():
+    from bot.hadeeth import themes_for
+    assert "rizq" in themes_for("Te pido un SUSTENTO halal")
+    assert "proteccion" in themes_for("me refugio en Ti")
+    assert "perdon" in themes_for("Perdóname mis pecados")
+
+
+def test_hadiz_and_dua_flow(bot, monkeypatch, tmp_path):
+    from bot import hadeeth as hzmod
+    monkeypatch.setattr(hzmod.HadeethEnc, "_get", fake_get())
+    bot.db.set("owner_chat_id", 42)
+    fb = FakeBot()
+    asyncio.run(bot.send_hadiz(fb))
+    text = fb.sent[-1][1]
+    assert "Las acciones son según las intenciones." in text and "Hadiz acordado · Auténtico" in text
+    assert "hadeethenc.com/es/browse/hadith/3" in text
+    assert bot.db.seen("hadiz") == {"3"}
+
+    asyncio.run(bot.send_dua(fb, "rizq"))
+    rizq_text = "".join(m[1] for m in fb.sent[-3:])
+    assert "Dalil" in rizq_text
+    items = asyncio.run(bot.hz.duas(bot.q))
+    keys = {d["key"]: d for d in items}
+    assert "ansiedad" in keys["h:2"]["themes"] and "proteccion" in keys["h:2"]["themes"]  # forzado + palabras
+    assert "rizq" in keys["h:1"]["themes"]
+    for _ in range(20):
+        asyncio.run(bot.send_dua(fb, "proteccion"))
+    assert any("Me refugio" in m[1] for m in fb.sent)
+
+    class Q:
+        data = "hzx:1"
+        async def answer(self, *a):
+            pass
+    upd = SimpleNamespace(callback_query=Q(), effective_user=SimpleNamespace(id=1))
+    asyncio.run(bot.on_button(upd, SimpleNamespace(bot=fb)))
+    assert "Explicación &lt;de&gt; prueba." in fb.sent[-1][1] and "• Beneficio 1" in fb.sent[-1][1]
+
+
+def test_hadeethenc_down(bot, monkeypatch):
+    from bot import hadeeth as hzmod
+    monkeypatch.setattr(hzmod.HadeethEnc, "_get", fake_get(fail=True))
+    bot.db.set("owner_chat_id", 42)
+    fb = FakeBot()
+    asyncio.run(bot.send_hadiz(fb))
+    assert "No he podido conectar" in fb.sent[-1][1]
+    asyncio.run(bot.send_dua(fb, "hidaya"))  # las del Corán siguen funcionando
+    assert "Corán" in fb.sent[-1][1]
+    assert not bot.hz.duas_ready  # se reintentará
+
+
+def test_pack_never_exceeds_limit():
+    from bot.main import pack
+    msgs = pack([("a" * 9000, ""), ("b" * 100, "\n")])
+    assert all(len(m) <= 3900 for m in msgs) and "".join(msgs).count("a") == 9000

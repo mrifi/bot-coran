@@ -17,10 +17,20 @@ from telegram.ext import (
 )
 
 from . import ai, prayer
+from . import hadeeth as hz
 from . import config as config_mod
 from . import copywriting as cw
 from .db import DB
-from .quran import TOTAL_AYAT, Quran, arabic_parts, letters_of, ref, translation_block, translation_parts
+from .quran import (
+    TOTAL_AYAT,
+    Quran,
+    arabic_block,
+    arabic_parts,
+    letters_of,
+    ref,
+    translation_block,
+    translation_parts,
+)
 
 log = logging.getLogger("bot-coran")
 HTML = ParseMode.HTML
@@ -52,16 +62,19 @@ def keyboard(delivery_id: int, read: bool = False) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(rows)
 
 
-def format_portion(hook: str, portion: list[dict], question: str) -> list[str]:
-    """Junta cabecera, árabe, traducción y pregunta en mensajes de ≤ MAX_MSG sin cortar aleyas."""
-    head = f"<b>{esc(hook)}</b>\n\n📖 <b>{esc(ref(portion))}</b>" if hook else f"📖 <b>{esc(ref(portion))}</b>"
-    parts = [(head, "")]
-    parts += [(esc(t), "\n\n" if i == 0 else " ") for i, t in enumerate(arabic_parts(portion))]
-    parts += [(esc(t), "\n\n" if i == 0 else "\n") for i, t in enumerate(translation_parts(portion))]
-    if question:
-        parts.append((f"<i>🤔 {esc(question)}</i>", "\n\n"))
+def pack(parts: list[tuple[str, str]]) -> list[str]:
+    """Junta (texto, separador) en mensajes de ≤ MAX_MSG sin partir piezas salvo que una sola no quepa."""
     msgs, cur = [], ""
     for text, sep in parts:
+        while len(text) > MAX_MSG:  # pieza enorme: se corta por el último espacio
+            if cur:
+                msgs.append(cur)
+                cur = ""
+            cut = text.rfind(" ", 0, MAX_MSG)
+            if cut <= 0:
+                cut = MAX_MSG
+            msgs.append(text[:cut])
+            text = text[cut:].lstrip()
         if cur and len(cur) + len(sep) + len(text) > MAX_MSG:
             msgs.append(cur)
             cur = text
@@ -72,9 +85,57 @@ def format_portion(hook: str, portion: list[dict], question: str) -> list[str]:
     return msgs
 
 
+def format_portion(hook: str, portion: list[dict], question: str) -> list[str]:
+    """Junta cabecera, árabe, traducción y pregunta en mensajes de ≤ MAX_MSG sin cortar aleyas."""
+    head = f"<b>{esc(hook)}</b>\n\n📖 <b>{esc(ref(portion))}</b>" if hook else f"📖 <b>{esc(ref(portion))}</b>"
+    parts = [(head, "")]
+    parts += [(esc(t), "\n\n" if i == 0 else " ") for i, t in enumerate(arabic_parts(portion))]
+    parts += [(esc(t), "\n\n" if i == 0 else "\n") for i, t in enumerate(translation_parts(portion))]
+    if question:
+        parts.append((f"<i>🤔 {esc(question)}</i>", "\n\n"))
+    return pack(parts)
+
+
+def format_hadeeth(h: dict, title: str) -> list[str]:
+    parts = [(f"<b>{title}</b>", "")]
+    if h.get("hadeeth_ar"):
+        parts.append((esc(h["hadeeth_ar"]), "\n\n"))
+    parts.append((esc(h.get("hadeeth", "")), "\n\n"))
+    dalil = " · ".join(x for x in (h.get("attribution"), h.get("grade")) if x)
+    parts.append((f"📚 <b>Dalil:</b> {esc(dalil)}\n🔗 <a href=\"{hz.link(h['id'])}\">Ver en HadeethEnc</a>", "\n\n"))
+    return pack(parts)
+
+
+def format_explanation(h: dict) -> list[str]:
+    parts = [("💡 <b>Explicación</b>", ""), (esc(h.get("explanation") or "Sin explicación disponible."), "\n\n")]
+    hints = [x for x in (h.get("hints") or []) if x]
+    if hints:
+        parts.append(("<b>Beneficios:</b>", "\n\n"))
+        parts += [(f"• {esc(x)}", "\n") for x in hints]
+    parts.append(("<i>Fuente: Enciclopedia de Hadices Traducidos (HadeethEnc.com)</i>", "\n\n"))
+    return pack(parts)
+
+
+def dua_menu() -> InlineKeyboardMarkup:
+    rows = [[InlineKeyboardButton(label, callback_data=f"dua:{key}")] for key, label in hz.THEMES.items()]
+    rows.append([InlineKeyboardButton("🎲 Cualquiera", callback_data="dua:all")])
+    return InlineKeyboardMarkup(rows)
+
+
+DUA_ALIASES = {
+    "rizq": "rizq", "sustento": "rizq", "dinero": "rizq", "trabajo": "rizq",
+    "proteccion": "proteccion", "protección": "proteccion",
+    "perdon": "perdon", "perdón": "perdon", "salvacion": "perdon", "salvación": "perdon", "tawba": "perdon",
+    "hidaya": "hidaya", "guia": "hidaya", "guía": "hidaya",
+    "ansiedad": "ansiedad", "tristeza": "ansiedad", "dificultad": "ansiedad", "estres": "ansiedad", "estrés": "ansiedad",
+    "salud": "salud", "familia": "familia", "hijos": "familia", "padres": "familia",
+}
+
+
 class CoranBot:
     def __init__(self, cfg: config_mod.Config, db: DB, quran: Quran):
         self.cfg, self.db, self.q = cfg, db, quran
+        self.hz = hz.HadeethEnc(cfg.data_dir)
 
     # Ciudad y zona horaria: las de /ciudad si existen, si no las del .env
     @property
@@ -284,7 +345,7 @@ class CoranBot:
             "• <b>➕ Más</b>: otra porción si te quedas con ganas.\n\n"
             "Escríbeme cuando quieras cómo vas (trabajo, estrés, familia…). "
             "Lo uso para que los mensajes te hablen a ti.\n\n"
-            "/ahora · /progreso · /porcion · /ciudad · /posicion 2:255 · /ayuda",
+            "/ahora · /progreso · /hadiz · /dua · /porcion · /ciudad · /ayuda",
             parse_mode=HTML,
         )
         context.job_queue.run_once(self.schedule_today, when=2)
@@ -375,6 +436,74 @@ class CoranBot:
             f"Hecho: porción {arg} ({PORTIONS[arg][2]}). El botón ➕ Más te da otra igual cuando quieras."
         )
 
+    async def send_msgs(self, bot, msgs: list[str], markup=None) -> None:
+        for i, m in enumerate(msgs):
+            await bot.send_message(
+                self.chat_id(), m, parse_mode=HTML, disable_web_page_preview=True,
+                reply_markup=markup if i == len(msgs) - 1 else None,
+            )
+
+    async def send_hadiz(self, bot) -> None:
+        try:
+            h = await self.hz.random_hadiz(self.db.seen("hadiz"))
+        except Exception as e:
+            log.warning("HadeethEnc falló: %s", e)
+            h = None
+        if not h:
+            await bot.send_message(self.chat_id(), "No he podido conectar con HadeethEnc ahora. Prueba en un rato.")
+            return
+        self.db.add_seen("hadiz", h["id"], self.now())
+        markup = InlineKeyboardMarkup([[
+            InlineKeyboardButton("💡 Explicación", callback_data=f"hzx:{h['id']}"),
+            InlineKeyboardButton("📜 Otro", callback_data="hz:new"),
+        ]])
+        await self.send_msgs(bot, format_hadeeth(h, "📜 Hadiz"), markup)
+
+    async def send_dua(self, bot, theme: str | None) -> None:
+        if not self.hz.duas_ready:
+            await bot.send_message(self.chat_id(), "Preparando las duas (solo la primera vez, menos de un minuto)…")
+        d = await self.hz.random_dua(self.q, theme, self.db.seen("dua"))
+        if not d:
+            await bot.send_message(self.chat_id(), "No encuentro duas ahora mismo. Prueba en un rato.")
+            return
+        self.db.add_seen("dua", d["key"], self.now())
+        label = hz.THEMES.get(theme, "🤲 Dua")
+        buttons = [InlineKeyboardButton("🤲 Otra", callback_data=f"dua:{theme or 'all'}")]
+        if d["source"] == "quran":
+            portion = [self.q.get(n) for n in range(d["start"], d["end"] + 1)]
+            parts = [
+                (f"<b>{esc(label)}</b>", ""),
+                (esc(arabic_block(portion)), "\n\n"),
+                (esc(translation_block(portion)), "\n\n"),
+                (f"📚 <b>Dalil:</b> Corán, {esc(ref(portion))}", "\n\n"),
+            ]
+            msgs = pack(parts)
+        else:
+            try:
+                h = await self.hz.one(d["id"])
+            except Exception:
+                await bot.send_message(self.chat_id(), "No he podido conectar con HadeethEnc. Prueba otra.")
+                return
+            msgs = format_hadeeth(h, esc(label))
+            buttons.insert(0, InlineKeyboardButton("💡 Explicación", callback_data=f"hzx:{d['id']}"))
+        markup = InlineKeyboardMarkup([buttons, [InlineKeyboardButton("🗂 Temas", callback_data="dua:menu")]])
+        await self.send_msgs(bot, msgs, markup)
+
+    async def cmd_hadiz(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if not self.allowed(update) or not self.chat_id():
+            return
+        await self.send_hadiz(context.bot)
+
+    async def cmd_dua(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if not self.allowed(update) or not self.chat_id():
+            return
+        arg = (context.args[0] if context.args else "").lower()
+        theme = DUA_ALIASES.get(arg) or DUA_ALIASES.get(hz.norm(arg))
+        if not theme:
+            await update.message.reply_text("¿Para qué quieres pedir hoy?", reply_markup=dua_menu())
+            return
+        await self.send_dua(context.bot, theme)
+
     async def cmd_ayuda(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if not self.allowed(update):
             return
@@ -382,6 +511,8 @@ class CoranBot:
             "/ahora — te mando la porción ya\n"
             "/progreso — racha, khatma y hasanat\n"
             "/porcion — elegir cuánto lees cada día\n"
+            "/hadiz — un hadiz con su dalil (fuente y grado)\n"
+            "/dua — duas del Corán y la Sunna por tema (rizq, protección, perdón, hidaya…)\n"
             "/posicion 18:1 — saltar a una aleya\n"
             "/ciudad Tetouan, Morocco — cambiar ciudad (horario de Fajr)\n"
             "/contexto texto — cuéntame qué estás viviendo\n"
@@ -394,6 +525,22 @@ class CoranBot:
         q = update.callback_query
         if not self.allowed(update):
             await q.answer()
+            return
+        if q.data.startswith(("dua:", "hz:", "hzx:")):
+            await q.answer()
+            kind, _, arg = q.data.partition(":")
+            if kind == "hz":
+                await self.send_hadiz(context.bot)
+            elif kind == "hzx":
+                try:
+                    h = await self.hz.one(arg)
+                    await self.send_msgs(context.bot, format_explanation(h))
+                except Exception:
+                    await context.bot.send_message(self.chat_id(), "No he podido traer la explicación ahora.")
+            elif arg == "menu":
+                await context.bot.send_message(self.chat_id(), "¿Para qué quieres pedir?", reply_markup=dua_menu())
+            else:
+                await self.send_dua(context.bot, None if arg == "all" else arg)
             return
         action, _, did = q.data.partition(":")
         d = self.db.delivery(int(did)) if did.isdigit() else None
@@ -477,11 +624,14 @@ class CoranBot:
             await update.message.reply_text("Anotado. Lo usaré para hablarte estos días.")
 
     async def post_init(self, app: Application) -> None:
+        app.create_task(self.hz.duas(self.q))
         await app.bot.set_my_commands(
             [
                 BotCommand("ahora", "Mándame la porción ya"),
                 BotCommand("progreso", "Racha, khatma y hasanat"),
                 BotCommand("contexto", "Cuéntame qué estás viviendo"),
+                BotCommand("hadiz", "Un hadiz con su dalil"),
+                BotCommand("dua", "Duas por tema: rizq, protección, hidaya…"),
                 BotCommand("porcion", "Cuánto lees cada día"),
                 BotCommand("ciudad", "Cambiar ciudad (ej. Tetouan, Morocco)"),
                 BotCommand("posicion", "Saltar a una aleya (ej. 18:1)"),
@@ -508,6 +658,8 @@ def build_app(cfg: config_mod.Config) -> Application:
     app.add_handler(CommandHandler("posicion", bot.cmd_posicion))
     app.add_handler(CommandHandler("ciudad", bot.cmd_ciudad))
     app.add_handler(CommandHandler("porcion", bot.cmd_porcion))
+    app.add_handler(CommandHandler("hadiz", bot.cmd_hadiz))
+    app.add_handler(CommandHandler("dua", bot.cmd_dua))
     app.add_handler(CommandHandler("ayuda", bot.cmd_ayuda))
     app.add_handler(CallbackQueryHandler(bot.on_button))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, bot.on_text))
