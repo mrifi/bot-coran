@@ -65,15 +65,15 @@ class Quran:
     def get(self, n: int) -> dict:
         return self.ayat[n - 1]
 
-    def portion(self, start: int, min_letters: int, max_ayat: int) -> list[dict]:
-        """Aleyas desde `start` hasta llegar a min_letters, sin cruzar de sura."""
+    def portion(self, start: int, min_letters: int, max_ayat: int, cross_surah: bool = False) -> list[dict]:
+        """Aleyas desde `start` hasta llegar a min_letters (cruza de sura solo si cross_surah)."""
         first = self.get(start)
         out = [first]
         letters = count_letters(first["ar"])
         n = start + 1
         while n <= TOTAL_AYAT and len(out) < max_ayat and letters < min_letters:
             a = self.get(n)
-            if a["surah"] != first["surah"]:
+            if a["surah"] != first["surah"] and not cross_surah:
                 break
             out.append(a)
             letters += count_letters(a["ar"])
@@ -89,6 +89,8 @@ class Quran:
 
 def ref(portion: list[dict]) -> str:
     a, b = portion[0], portion[-1]
+    if a["surah"] != b["surah"]:
+        return f"{a['surah_name']} {a['surah']}:{a['ayah']} – {b['surah_name']} {b['surah']}:{b['ayah']}"
     rng = f"{a['ayah']}" if a is b else f"{a['ayah']}-{b['ayah']}"
     return f"{a['surah_name']} ({a['surah']}:{rng})"
 
@@ -97,9 +99,24 @@ def letters_of(portion: list[dict]) -> int:
     return sum(count_letters(a["ar"]) for a in portion)
 
 
+def arabic_parts(portion: list[dict]) -> list[str]:
+    return [f"{a['ar']} ﴿{str(a['ayah']).translate(AR_DIGITS)}﴾" for a in portion]
+
+
+def translation_parts(portion: list[dict]) -> list[str]:
+    out, prev = [], portion[0]["surah"]
+    for a in portion:
+        line = f"({a['ayah']}) {a['es']}"
+        if a["surah"] != prev:
+            line = f"— {a['surah_name']} ({a['surah']}) —\n{line}"
+            prev = a["surah"]
+        out.append(line)
+    return out
+
+
 def arabic_block(portion: list[dict]) -> str:
-    return " ".join(f"{a['ar']} ﴿{str(a['ayah']).translate(AR_DIGITS)}﴾" for a in portion)
+    return " ".join(arabic_parts(portion))
 
 
 def translation_block(portion: list[dict]) -> str:
-    return "\n".join(f"({a['ayah']}) {a['es']}" for a in portion)
+    return "\n".join(translation_parts(portion))

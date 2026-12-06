@@ -3,12 +3,12 @@
 Bot privado de Telegram que te manda cada día tu porción del Corán unos minutos después de Fajr. Encima de cada porción va un gancho escrito por IA con estilo de respuesta directa, y cambia de ángulo cada día para que no se vuelva rutina.
 
 - **Leer el mensaje ya es cumplir.** Trae la porción en árabe (uthmani), su traducción y una pregunta de reflexión.
-- **Avanza en orden por el mushaf.** Cada día junta unas 150 letras árabes (unas 2-5 aleyas) sin cambiar de sura y solo avanza cuando pulsas ✅ Leído.
+- **Avanza en orden por el mushaf.** Tamaño a elegir con `/porcion`: corta (2-5 aleyas), media (~½ página, por defecto), página o doble. Solo avanza cuando pulsas ✅ Leído.
 - **Gancho rotatorio**: pregunta, tiempo, recompensa en hasanat, dunya frente a akhira, curiosidad, tu contexto, racha o corazón. Nunca repite el ángulo de los últimos 4 días.
 - **Personalizado**: lo que le escribas al bot (cómo vas, qué te preocupa) y tus reflexiones se usan para elegir cómo hablarte.
 - **Segundo aviso** si no la has leído en 5 horas, con otro ángulo y nunca después de las 22:00.
-- **Botones**: ✅ Leído · 💡 Explícamela (resumen sencillo, no sustituye a un tafsir) · ➕ Una más.
-- **Comandos**: /ahora · /progreso · /ciudad Tetouan, Morocco · /posicion 18:1 · /contexto · /ayuda
+- **Botones**: ✅ Leído · 💡 Explícamela (resumen sencillo, no sustituye a un tafsir) · ➕ Más (otra porción del mismo tamaño).
+- **Comandos**: /ahora · /progreso · /porcion · /ciudad Tetouan, Morocco · /posicion 18:1 · /contexto · /ayuda
 - **De viaje**: `/ciudad` cambia la ciudad desde Telegram; la zona horaria y el método de cálculo (p. ej. Marruecos) se ajustan solos.
 
 Si la IA falla o no hay clave, usa textos de reserva y el bot sigue funcionando.
@@ -56,7 +56,7 @@ cd bot-coran && git pull && docker compose up -d --build
 |---|---|---|
 | `FAJR_OFFSET_MIN` | 15 | Minutos después de Fajr para el mensaje |
 | `FOLLOWUP_HOURS` / `FOLLOWUP_LATEST` | 5 / 22:00 | Segundo aviso si no has leído |
-| `MIN_LETTERS` / `MAX_AYAT` | 150 / 5 | Tamaño de la porción diaria |
+| `MIN_LETTERS` / `MAX_AYAT` | 300 / 12 | Tamaño por defecto (mejor cámbialo con `/porcion`) |
 | `TRANSLATION` | es.garcia | `es.garcia`, `es.cortes`, `es.bornez`, `es.asad` |
 | `PRAYER_METHOD` | 3 | Método de cálculo de [Aladhan](https://aladhan.com/calculation-methods) |
 | `AI_PROVIDER` | anthropic | `anthropic` u `openai` (también DeepSeek o Groq con `OPENAI_BASE_URL`) |

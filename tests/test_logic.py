@@ -118,7 +118,9 @@ def test_send_portion_without_ai_uses_fallback(bot):
     assert asyncio.run(bot.send_portion(fb)) is None  # sin /start no envía
     bot.db.set("owner_chat_id", 42)
     did = asyncio.run(bot.send_portion(fb))
-    assert did and fb.sent[0][0] == 42 and "Sura1 (1:1-5)" in fb.sent[0][1]
+    # porción por defecto (300 letras, cruza de sura): 10 aleyas de 30 letras
+    assert did and fb.sent[0][0] == 42 and "Sura1 1:1 – Sura2 2:3" in fb.sent[0][1]
+    assert "— Sura2 (2) —" in fb.sent[0][1]
     d = bot.db.delivery(did)
     assert d["angle"] in cw.ANGLES and d["hook"]
     assert bot.db.daily_for_day(bot.today())["id"] == did
@@ -145,15 +147,19 @@ def test_buttons_flow(bot):
     upd = lambda q: SimpleNamespace(callback_query=q, effective_user=SimpleNamespace(id=1))
     q = Q(f"read:{did}")
     asyncio.run(bot.on_button(upd(q), ctx))
-    assert bot.db.delivery(did)["read_at"] and bot.db.get_int("position") == 6
+    assert bot.db.delivery(did)["read_at"] and bot.db.get_int("position") == 11
     assert "Racha: <b>1</b> día ·" in fb.sent[-1][1]
     assert bot.db.get("awaiting_reflection") == str(did)
     q2 = Q(f"read:{did}")
     asyncio.run(bot.on_button(upd(q2), ctx))
-    assert q2.answers == ["Ya estaba contada ✅"] and bot.db.get_int("position") == 6
+    assert q2.answers == ["Ya estaba contada ✅"] and bot.db.get_int("position") == 11
     q3 = Q(f"more:{did}")
     asyncio.run(bot.on_button(upd(q3), ctx))
-    assert bot.db.get_int("position") == 7 and "Sura1 (1:6)" in fb.sent[-1][1]
+    assert "Sura2 (2:4-13)" in fb.sent[-1][1]
+    extra = bot.db.conn.execute("SELECT id FROM deliveries WHERE kind='extra'").fetchone()["id"]
+    assert bot.db.get_int("position") == 11  # no cuenta hasta pulsar Leído
+    asyncio.run(bot.on_button(upd(Q(f"read:{extra}")), ctx))
+    assert bot.db.get_int("position") == 21
     q4 = Q(f"explain:{did}")
     asyncio.run(bot.on_button(upd(q4), ctx))
     assert "tafsir Ibn Kathir" in fb.sent[-1][1]
@@ -233,3 +239,24 @@ def test_city_command_and_tz(bot, monkeypatch):
     assert calls[-1] == ("Tetouan", "Morocco", 21)
     assert bot.city() == ("Tetouan", "Morocco") and str(bot.tz) == "Africa/Casablanca"
     assert "05:41" in replies[-1]
+
+
+def test_porcion_command_and_long_split(bot):
+    from bot.main import PORTIONS
+
+    replies = []
+    msg = SimpleNamespace(reply_text=lambda t: replies.append(t) or asyncio.sleep(0))
+    upd = SimpleNamespace(effective_user=SimpleNamespace(id=1), message=msg)
+    asyncio.run(bot.cmd_porcion(upd, SimpleNamespace(args=[])))
+    assert "/porcion pagina" in replies[-1]
+    asyncio.run(bot.cmd_porcion(upd, SimpleNamespace(args=["Página"])))
+    assert bot.portion_size()[0] == "pagina"
+    asyncio.run(bot.cmd_porcion(upd, SimpleNamespace(args=["doble"])))
+    p = bot.next_portion()
+    assert sum(len(a["ar"]) for a in p) > 0 and len(p) == min(PORTIONS["doble"][1], 37)
+    big = [dict(a, es="palabra " * 120) for a in p]
+    msgs = format_portion("gancho", big, "¿pregunta?")
+    assert len(msgs) > 1 and all(len(m) <= 3900 for m in msgs)
+    joined = "".join(msgs)
+    assert joined.count("palabra") == 120 * len(big)  # nada cortado
+    assert msgs[-1].endswith("</i>")

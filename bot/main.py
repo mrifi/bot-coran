@@ -20,11 +20,19 @@ from . import ai, prayer
 from . import config as config_mod
 from . import copywriting as cw
 from .db import DB
-from .quran import TOTAL_AYAT, Quran, arabic_block, letters_of, ref, translation_block
+from .quran import TOTAL_AYAT, Quran, arabic_parts, letters_of, ref, translation_block, translation_parts
 
 log = logging.getLogger("bot-coran")
 HTML = ParseMode.HTML
 MAX_MSG = 3900
+
+# Tamaños de porción: (letras árabes mínimas, máx. aleyas, descripción)
+PORTIONS = {
+    "corta": (150, 5, "2-5 aleyas · ~1 min"),
+    "media": (300, 12, "~media página · 2-3 min"),
+    "pagina": (550, 25, "~1 página del mushaf · ~5 min"),
+    "doble": (1100, 50, "~2 páginas · ~10 min"),
+}
 
 
 def esc(s: str) -> str:
@@ -38,21 +46,30 @@ def keyboard(delivery_id: int, read: bool = False) -> InlineKeyboardMarkup:
     rows.append(
         [
             InlineKeyboardButton("💡 Explícamela", callback_data=f"explain:{delivery_id}"),
-            InlineKeyboardButton("➕ Una más", callback_data=f"more:{delivery_id}"),
+            InlineKeyboardButton("➕ Más", callback_data=f"more:{delivery_id}"),
         ]
     )
     return InlineKeyboardMarkup(rows)
 
 
 def format_portion(hook: str, portion: list[dict], question: str) -> list[str]:
+    """Junta cabecera, árabe, traducción y pregunta en mensajes de ≤ MAX_MSG sin cortar aleyas."""
     head = f"<b>{esc(hook)}</b>\n\n📖 <b>{esc(ref(portion))}</b>" if hook else f"📖 <b>{esc(ref(portion))}</b>"
-    ar = esc(arabic_block(portion))
-    tr = esc(translation_block(portion))
-    tail = f"\n\n<i>🤔 {esc(question)}</i>" if question else ""
-    full = f"{head}\n\n{ar}\n\n{tr}{tail}"
-    if len(full) <= MAX_MSG:
-        return [full]
-    return [f"{head}\n\n{ar}"[:MAX_MSG], f"{tr}{tail}"[:MAX_MSG]]
+    parts = [(head, "")]
+    parts += [(esc(t), "\n\n" if i == 0 else " ") for i, t in enumerate(arabic_parts(portion))]
+    parts += [(esc(t), "\n\n" if i == 0 else "\n") for i, t in enumerate(translation_parts(portion))]
+    if question:
+        parts.append((f"<i>🤔 {esc(question)}</i>", "\n\n"))
+    msgs, cur = [], ""
+    for text, sep in parts:
+        if cur and len(cur) + len(sep) + len(text) > MAX_MSG:
+            msgs.append(cur)
+            cur = text
+        else:
+            cur += (sep if cur else "") + text
+    if cur:
+        msgs.append(cur)
+    return msgs
 
 
 class CoranBot:
@@ -120,6 +137,18 @@ class CoranBot:
             "sin_leer": self.db.unread_streak(),
         }
 
+    def portion_size(self) -> tuple[str, int, int]:
+        name = self.db.get("portion")
+        if name in PORTIONS:
+            letters, max_ayat, _ = PORTIONS[name]
+            return name, letters, max_ayat
+        return "env", self.cfg.min_letters, self.cfg.max_ayat
+
+    def next_portion(self) -> list[dict]:
+        _, letters, max_ayat = self.portion_size()
+        pos = self.db.get_int("position", 1)
+        return self.q.portion(pos, letters, max_ayat, cross_surah=letters >= 300)
+
     def portion_of(self, d) -> list[dict]:
         return [self.q.get(n) for n in range(d["start_ayah"], d["end_ayah"] + 1)]
 
@@ -170,8 +199,7 @@ class CoranBot:
         if not chat:
             log.info("Nadie ha hecho /start todavía; no envío nada.")
             return None
-        pos = self.db.get_int("position", 1)
-        portion = self.q.portion(pos, self.cfg.min_letters, self.cfg.max_ayat)
+        portion = self.next_portion()
         has_notes = bool(self.db.recent_notes("contexto", 1))
         angle = cw.pick_angle(self.db.recent_angles(4), has_notes)
         hook, question = await self.make_copy(angle, portion)
@@ -253,10 +281,10 @@ class CoranBot:
             "del Corán aquí mismo. Leer el mensaje ya es cumplir. Avanzas en orden por el mushaf.\n\n"
             "• <b>✅ Leído</b>: cuenta la racha y avanza.\n"
             "• <b>💡 Explícamela</b>: la idea central en palabras sencillas.\n"
-            "• <b>➕ Una más</b>: si te quedas con ganas.\n\n"
+            "• <b>➕ Más</b>: otra porción si te quedas con ganas.\n\n"
             "Escríbeme cuando quieras cómo vas (trabajo, estrés, familia…). "
             "Lo uso para que los mensajes te hablen a ti.\n\n"
-            "/ahora · /progreso · /ciudad · /posicion 2:255 · /ayuda",
+            "/ahora · /progreso · /porcion · /ciudad · /posicion 2:255 · /ayuda",
             parse_mode=HTML,
         )
         context.job_queue.run_once(self.schedule_today, when=2)
@@ -333,12 +361,27 @@ class CoranBot:
         )
         context.job_queue.run_once(self.schedule_today, when=1)
 
+    async def cmd_porcion(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if not self.allowed(update):
+            return
+        arg = (context.args[0] if context.args else "").lower().replace("á", "a")
+        if arg not in PORTIONS:
+            current = self.portion_size()[0]
+            lines = [f"{'👉 ' if k == current else '• '}/porcion {k} — {v[2]}" for k, v in PORTIONS.items()]
+            await update.message.reply_text("Elige el tamaño de tu porción diaria:\n\n" + "\n".join(lines))
+            return
+        self.db.set("portion", arg)
+        await update.message.reply_text(
+            f"Hecho: porción {arg} ({PORTIONS[arg][2]}). El botón ➕ Más te da otra igual cuando quieras."
+        )
+
     async def cmd_ayuda(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if not self.allowed(update):
             return
         await update.message.reply_text(
             "/ahora — te mando la porción ya\n"
             "/progreso — racha, khatma y hasanat\n"
+            "/porcion — elegir cuánto lees cada día\n"
             "/posicion 18:1 — saltar a una aleya\n"
             "/ciudad Tetouan, Morocco — cambiar ciudad (horario de Fajr)\n"
             "/contexto texto — cuéntame qué estás viviendo\n"
@@ -411,15 +454,15 @@ class CoranBot:
         await q.answer()
         if not d["read_at"]:
             await self.do_read(q, context, d, silent=True)
-        pos = self.db.get_int("position", 1)
-        portion = [self.q.get(pos)]
+        portion = self.next_portion()
         did = self.db.add_delivery(
-            self.today(), "extra", pos, pos, None, None, None, self.now()
+            self.today(), "extra", portion[0]["n"], portion[-1]["n"], None, None, None, self.now()
         )
-        self.register_read(portion)
-        self.db.mark_read(did, self.now())
-        for m in format_portion("", portion, ""):
-            await context.bot.send_message(self.chat_id(), m, parse_mode=HTML, reply_markup=keyboard(did, read=True))
+        msgs = format_portion("", portion, "")
+        for i, m in enumerate(msgs):
+            await context.bot.send_message(
+                self.chat_id(), m, parse_mode=HTML, reply_markup=keyboard(did) if i == len(msgs) - 1 else None
+            )
 
     async def on_text(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if not self.allowed(update) or not update.message:
@@ -439,6 +482,7 @@ class CoranBot:
                 BotCommand("ahora", "Mándame la porción ya"),
                 BotCommand("progreso", "Racha, khatma y hasanat"),
                 BotCommand("contexto", "Cuéntame qué estás viviendo"),
+                BotCommand("porcion", "Cuánto lees cada día"),
                 BotCommand("ciudad", "Cambiar ciudad (ej. Tetouan, Morocco)"),
                 BotCommand("posicion", "Saltar a una aleya (ej. 18:1)"),
                 BotCommand("ayuda", "Cómo funciona"),
@@ -463,6 +507,7 @@ def build_app(cfg: config_mod.Config) -> Application:
     app.add_handler(CommandHandler("contexto", bot.cmd_contexto))
     app.add_handler(CommandHandler("posicion", bot.cmd_posicion))
     app.add_handler(CommandHandler("ciudad", bot.cmd_ciudad))
+    app.add_handler(CommandHandler("porcion", bot.cmd_porcion))
     app.add_handler(CommandHandler("ayuda", bot.cmd_ayuda))
     app.add_handler(CallbackQueryHandler(bot.on_button))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, bot.on_text))
