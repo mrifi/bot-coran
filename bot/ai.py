@@ -15,7 +15,7 @@ async def complete(cfg: Config, system: str, user: str, max_tokens: int = 400) -
                 if not cfg.openai_key:
                     return None
                 r = await c.post(
-                    "https://api.openai.com/v1/chat/completions",
+                    f"{cfg.openai_base_url}/chat/completions",
                     headers={"Authorization": f"Bearer {cfg.openai_key}"},
                     json={
                         "model": cfg.openai_model,

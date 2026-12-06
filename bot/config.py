@@ -32,6 +32,7 @@ class Config:
     anthropic_model: str
     openai_key: str
     openai_model: str
+    openai_base_url: str
     data_dir: str
 
 
@@ -57,5 +58,6 @@ def load() -> Config:
         anthropic_model=_str("ANTHROPIC_MODEL", "claude-haiku-5-5"),
         openai_key=_str("OPENAI_API_KEY"),
         openai_model=_str("OPENAI_MODEL", "gpt-4o-mini"),
+        openai_base_url=_str("OPENAI_BASE_URL", "https://api.openai.com/v1").rstrip("/"),
         data_dir=_str("DATA_DIR", "/data"),
     )

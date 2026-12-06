@@ -18,7 +18,7 @@ Necesitas una app de SSH. **Termius** es gratis en Android e iOS. También vale 
 
 **1. Crea el bot**: en Telegram, abre @BotFather → `/newbot` → copia el token.
 **2. Saca tu ID**: escribe a @userinfobot y copia el número.
-**3. Clave de IA**: en console.anthropic.com crea una API key (o usa una de OpenAI).
+**3. Clave de IA**: Anthropic, OpenAI o cualquier API compatible (DeepSeek, Groq). Mira `.env.example`.
 
 **4. En el VPS** (Termius, conectado a tu Contabo):
 
@@ -58,7 +58,7 @@ cd bot-coran && git pull && docker compose up -d --build
 | `MIN_LETTERS` / `MAX_AYAT` | 150 / 5 | Tamaño de la porción diaria |
 | `TRANSLATION` | es.garcia | `es.garcia`, `es.cortes`, `es.bornez`, `es.asad` |
 | `PRAYER_METHOD` | 3 | Método de cálculo de [Aladhan](https://aladhan.com/calculation-methods) |
-| `AI_PROVIDER` | anthropic | `anthropic` u `openai` |
+| `AI_PROVIDER` | anthropic | `anthropic` u `openai` (también DeepSeek o Groq con `OPENAI_BASE_URL`) |
 
 Los datos (racha, progreso, notas) se guardan en `./data/bot.db`.
 
