@@ -1,0 +1,433 @@
+import html
+import logging
+import os
+from datetime import date, datetime, time, timedelta
+from zoneinfo import ZoneInfo
+
+from telegram import BotCommand, InlineKeyboardButton, InlineKeyboardMarkup, Update
+from telegram.constants import ParseMode
+from telegram.error import BadRequest
+from telegram.ext import (
+    Application,
+    CallbackQueryHandler,
+    CommandHandler,
+    ContextTypes,
+    Defaults,
+    MessageHandler,
+    filters,
+)
+
+from . import ai, prayer
+from . import config as config_mod
+from . import copywriting as cw
+from .db import DB
+from .quran import TOTAL_AYAT, Quran, arabic_block, letters_of, ref, translation_block
+
+log = logging.getLogger("bot-coran")
+HTML = ParseMode.HTML
+MAX_MSG = 3900
+
+
+def esc(s: str) -> str:
+    return html.escape(s or "", quote=False)
+
+
+def keyboard(delivery_id: int, read: bool = False) -> InlineKeyboardMarkup:
+    rows = []
+    if not read:
+        rows.append([InlineKeyboardButton("✅ Leído", callback_data=f"read:{delivery_id}")])
+    rows.append(
+        [
+            InlineKeyboardButton("💡 Explícamela", callback_data=f"explain:{delivery_id}"),
+            InlineKeyboardButton("➕ Una más", callback_data=f"more:{delivery_id}"),
+        ]
+    )
+    return InlineKeyboardMarkup(rows)
+
+
+def format_portion(hook: str, portion: list[dict], question: str) -> list[str]:
+    head = f"<b>{esc(hook)}</b>\n\n📖 <b>{esc(ref(portion))}</b>" if hook else f"📖 <b>{esc(ref(portion))}</b>"
+    ar = esc(arabic_block(portion))
+    tr = esc(translation_block(portion))
+    tail = f"\n\n<i>🤔 {esc(question)}</i>" if question else ""
+    full = f"{head}\n\n{ar}\n\n{tr}{tail}"
+    if len(full) <= MAX_MSG:
+        return [full]
+    return [f"{head}\n\n{ar}"[:MAX_MSG], f"{tr}{tail}"[:MAX_MSG]]
+
+
+class CoranBot:
+    def __init__(self, cfg: config_mod.Config, db: DB, quran: Quran):
+        self.cfg, self.db, self.q = cfg, db, quran
+        self.tz = ZoneInfo(cfg.tz)
+
+    # ---------- utilidades ----------
+    def now(self) -> datetime:
+        return datetime.now(self.tz)
+
+    def today(self) -> str:
+        return self.now().date().isoformat()
+
+    def chat_id(self) -> int | None:
+        v = self.db.get("owner_chat_id")
+        return int(v) if v else None
+
+    def allowed(self, update: Update) -> bool:
+        user = update.effective_user
+        if not user:
+            return False
+        if self.cfg.owner_id:
+            return user.id == self.cfg.owner_id
+        owner = self.db.get("owner_user_id")
+        return owner is None or int(owner) == user.id
+
+    def current_streak(self) -> int:
+        last = self.db.get("last_read_day")
+        if not last:
+            return 0
+        if (self.now().date() - date.fromisoformat(last)).days > 1:
+            return 0
+        return self.db.get_int("streak", 0)
+
+    def stats(self, portion: list[dict] | None = None) -> dict:
+        pos = self.db.get_int("position", 1)
+        letras = letters_of(portion) if portion else 0
+        return {
+            "racha": self.current_streak(),
+            "khatma": f"{(pos - 1) / TOTAL_AYAT * 100:.1f}",
+            "letras": letras,
+            "hasanat": letras * 10,
+            "sin_leer": self.db.unread_streak(),
+        }
+
+    def portion_of(self, d) -> list[dict]:
+        return [self.q.get(n) for n in range(d["start_ayah"], d["end_ayah"] + 1)]
+
+    def register_read(self, portion: list[dict]) -> bool:
+        """Avanza posición, racha y totales. Devuelve True si se completa una khatma."""
+        khatma_done = False
+        pos = self.db.get_int("position", 1)
+        if portion[0]["n"] == pos:
+            new = portion[-1]["n"] + 1
+            if new > TOTAL_AYAT:
+                new = 1
+                khatma_done = True
+                self.db.set("khatmas", self.db.get_int("khatmas") + 1)
+            self.db.set("position", new)
+
+        today = self.now().date()
+        last = self.db.get("last_read_day")
+        if last != today.isoformat():
+            if last and (today - date.fromisoformat(last)).days == 1:
+                streak = self.db.get_int("streak") + 1
+            else:
+                streak = 1
+            self.db.set("streak", streak)
+            self.db.set("best_streak", max(streak, self.db.get_int("best_streak")))
+            self.db.set("last_read_day", today.isoformat())
+
+        self.db.set("total_ayat", self.db.get_int("total_ayat") + len(portion))
+        self.db.set("total_letters", self.db.get_int("total_letters") + letters_of(portion))
+        return khatma_done
+
+    async def make_copy(self, angle: str | None, portion: list[dict]) -> tuple[str, str]:
+        stats = self.stats(portion)
+        prompt = cw.build_user_prompt(
+            angle,
+            ref(portion),
+            translation_block(portion),
+            stats,
+            self.db.recent_notes("contexto", 6),
+            self.db.recent_notes("reflexion", 3),
+            self.db.recent_hooks(6),
+        )
+        raw = await ai.complete(self.cfg, cw.SYSTEM.format(name=self.cfg.user_name), prompt)
+        return cw.parse_ai(raw) or cw.fallback(stats, followup=angle is None)
+
+    # ---------- envíos ----------
+    async def send_portion(self, bot, kind: str = "daily") -> int | None:
+        chat = self.chat_id()
+        if not chat:
+            log.info("Nadie ha hecho /start todavía; no envío nada.")
+            return None
+        pos = self.db.get_int("position", 1)
+        portion = self.q.portion(pos, self.cfg.min_letters, self.cfg.max_ayat)
+        has_notes = bool(self.db.recent_notes("contexto", 1))
+        angle = cw.pick_angle(self.db.recent_angles(4), has_notes)
+        hook, question = await self.make_copy(angle, portion)
+        did = self.db.add_delivery(
+            self.today(), kind, portion[0]["n"], portion[-1]["n"], angle, hook, question, self.now()
+        )
+        self.db.set("awaiting_reflection", "")
+        msgs = format_portion(hook, portion, question)
+        for i, m in enumerate(msgs):
+            await bot.send_message(chat, m, parse_mode=HTML, reply_markup=keyboard(did) if i == len(msgs) - 1 else None)
+        return did
+
+    async def job_daily(self, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if self.db.daily_for_day(self.today()):
+            return
+        did = await self.send_portion(context.bot, "daily")
+        if did:
+            self.schedule_followup(context.job_queue, did, self.now())
+
+    def schedule_followup(self, jq, did: int, sent_at: datetime) -> None:
+        name = f"followup-{did}"
+        if jq.get_jobs_by_name(name):
+            return
+        when = sent_at + timedelta(hours=self.cfg.followup_hours)
+        h, m = self.cfg.followup_latest.split(":")
+        latest = datetime.combine(when.date(), time(int(h), int(m)), tzinfo=self.tz)
+        when = min(when, latest)
+        if when <= self.now() + timedelta(minutes=5):
+            return
+        jq.run_once(self.job_followup, when=when, data=did, name=name)
+        log.info("Segundo aviso programado para %s", when)
+
+    async def job_followup(self, context: ContextTypes.DEFAULT_TYPE) -> None:
+        d = self.db.delivery(context.job.data)
+        if not d or d["read_at"] or d["followup_sent"]:
+            return
+        portion = self.portion_of(d)
+        hook, _ = await self.make_copy(None, portion)
+        text = f"<b>{esc(hook)}</b>\n\n👆 Tu porción de hoy: {esc(ref(portion))} · unos 2 min"
+        await context.bot.send_message(self.chat_id(), text, parse_mode=HTML, reply_markup=keyboard(d["id"]))
+        self.db.mark_followup(d["id"])
+
+    async def schedule_today(self, context: ContextTypes.DEFAULT_TYPE) -> None:
+        jq = context.job_queue
+        today = self.now().date()
+        existing = self.db.daily_for_day(today.isoformat())
+        if existing:
+            if not existing["read_at"] and not existing["followup_sent"]:
+                self.schedule_followup(jq, existing["id"], datetime.fromisoformat(existing["sent_at"]))
+            return
+        for job in jq.get_jobs_by_name("daily"):
+            job.schedule_removal()
+        fajr = await prayer.fajr_time(today, self.cfg.city, self.cfg.country, self.cfg.prayer_method)
+        when = prayer.send_time(today, fajr, self.cfg.fajr_offset_min, self.cfg.fallback_time, self.tz)
+        now = self.now()
+        if when <= now:
+            # Reinicio o /start después de la hora: se envía ya si aún es de día.
+            if now.time() < time(21, 0):
+                when = now + timedelta(seconds=20)
+            else:
+                return
+        jq.run_once(self.job_daily, when=when, name="daily")
+        log.info("Porción de hoy programada para %s (Fajr %s)", when, fajr)
+
+    # ---------- comandos ----------
+    async def cmd_start(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if not self.allowed(update):
+            await update.message.reply_text("Este bot es privado.")
+            return
+        self.db.set("owner_user_id", update.effective_user.id)
+        self.db.set("owner_chat_id", update.effective_chat.id)
+        name = self.cfg.user_name
+        await update.message.reply_text(
+            f"Bismillah, {esc(name)}.\n\n"
+            f"Cada día, unos {self.cfg.fajr_offset_min} min después de Fajr ({esc(self.cfg.city)}), te llega tu porción "
+            "del Corán aquí mismo. Leer el mensaje ya es cumplir. Avanzas en orden por el mushaf.\n\n"
+            "• <b>✅ Leído</b>: cuenta la racha y avanza.\n"
+            "• <b>💡 Explícamela</b>: la idea central en palabras sencillas.\n"
+            "• <b>➕ Una más</b>: si te quedas con ganas.\n\n"
+            "Escríbeme cuando quieras cómo vas (trabajo, estrés, familia…). "
+            "Lo uso para que los mensajes te hablen a ti.\n\n"
+            "/ahora · /progreso · /posicion 2:255 · /ayuda",
+            parse_mode=HTML,
+        )
+        context.job_queue.run_once(self.schedule_today, when=2)
+
+    async def cmd_ahora(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if not self.allowed(update) or not self.chat_id():
+            return
+        kind = "manual" if self.db.daily_for_day(self.today()) else "daily"
+        await self.send_portion(context.bot, kind)
+
+    async def cmd_progreso(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if not self.allowed(update):
+            return
+        st = self.stats()
+        nxt = self.q.get(self.db.get_int("position", 1))
+        letters = self.db.get_int("total_letters")
+        await update.message.reply_text(
+            f"🔥 Racha: <b>{st['racha']}</b> días (mejor: {self.db.get_int('best_streak')})\n"
+            f"📖 Khatma: <b>{st['khatma']}%</b> · khatmas completas: {self.db.get_int('khatmas')}\n"
+            f"Aleyas leídas: {self.db.get_int('total_ayat')} · ≈{letters * 10:,} hasanat\n"
+            f"Siguiente: {esc(nxt['surah_name'])} {nxt['surah']}:{nxt['ayah']}".replace(",", "."),
+            parse_mode=HTML,
+        )
+
+    async def cmd_contexto(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if not self.allowed(update):
+            return
+        text = " ".join(context.args)
+        if not text:
+            await update.message.reply_text("Escríbelo así: /contexto esta semana voy agobiado con el negocio")
+            return
+        self.db.add_note("contexto", text, self.now())
+        await update.message.reply_text("Anotado. Lo tendré en cuenta en los próximos mensajes.")
+
+    async def cmd_posicion(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if not self.allowed(update):
+            return
+        try:
+            s, a = (int(x) for x in context.args[0].split(":"))
+            n = self.q.find(s, a)
+        except (IndexError, ValueError):
+            n = None
+        if not n:
+            await update.message.reply_text("Usa el formato sura:aleya, por ejemplo /posicion 18:1")
+            return
+        self.db.set("position", n)
+        st = self.stats()
+        await update.message.reply_text(f"Hecho. Seguimos desde {s}:{a} (khatma al {st['khatma']}%).")
+
+    async def cmd_ayuda(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if not self.allowed(update):
+            return
+        await update.message.reply_text(
+            "/ahora — te mando la porción ya\n"
+            "/progreso — racha, khatma y hasanat\n"
+            "/posicion 18:1 — saltar a una aleya\n"
+            "/contexto texto — cuéntame qué estás viviendo\n"
+            "También puedes escribirme sin comando: lo guardo como contexto "
+            "(o como tu reflexión si acabas de leer)."
+        )
+
+    # ---------- botones y texto ----------
+    async def on_button(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        q = update.callback_query
+        if not self.allowed(update):
+            await q.answer()
+            return
+        action, _, did = q.data.partition(":")
+        d = self.db.delivery(int(did)) if did.isdigit() else None
+        if not d:
+            await q.answer("No encuentro esa porción.")
+            return
+        if action == "read":
+            await self.do_read(q, context, d)
+        elif action == "explain":
+            await self.do_explain(q, context, d)
+        elif action == "more":
+            await self.do_more(q, context, d)
+        else:
+            await q.answer()
+
+    async def do_read(self, q, context, d, silent: bool = False) -> None:
+        if d["read_at"]:
+            if not silent:
+                await q.answer("Ya estaba contada ✅")
+            return
+        if not silent:
+            await q.answer("Alhamdulillah ✅")
+        portion = self.portion_of(d)
+        khatma = self.register_read(portion)
+        self.db.mark_read(d["id"], self.now())
+        try:
+            await q.edit_message_reply_markup(keyboard(d["id"], read=True))
+        except BadRequest:
+            pass
+        st = self.stats()
+        text = (
+            f"✅ Hecho. Racha: <b>{st['racha']}</b> días · Khatma: {st['khatma']}% · "
+            f"+≈{letters_of(portion) * 10} hasanat"
+        )
+        if khatma:
+            text += f"\n\n🎉 <b>Has completado el Corán.</b> Khatma nº {self.db.get_int('khatmas')}. Que Allah te la acepte."
+        if d["question"] and not silent:
+            text += f"\n\n🤔 Si te sale, contéstame en una línea:\n<i>{esc(d['question'])}</i>"
+            self.db.set("awaiting_reflection", d["id"])
+        await context.bot.send_message(self.chat_id(), text, parse_mode=HTML)
+
+    async def do_explain(self, q, context, d) -> None:
+        await q.answer("Un momento…")
+        portion = self.portion_of(d)
+        r = ref(portion)
+        raw = await ai.complete(
+            self.cfg, cw.EXPLAIN_SYSTEM.format(ref=r), f"{r}\n{translation_block(portion)}", 500
+        )
+        body = raw or f"Ahora no puedo generar la explicación. Mira el tafsir Ibn Kathir de {r}."
+        await context.bot.send_message(
+            self.chat_id(),
+            f"💡 <b>{esc(r)}</b>\n\n{esc(body)}\n\n"
+            "<i>Explicación generada por IA a partir de la traducción. No sustituye a un tafsir.</i>",
+            parse_mode=HTML,
+        )
+
+    async def do_more(self, q, context, d) -> None:
+        await q.answer()
+        if not d["read_at"]:
+            await self.do_read(q, context, d, silent=True)
+        pos = self.db.get_int("position", 1)
+        portion = [self.q.get(pos)]
+        did = self.db.add_delivery(
+            self.today(), "extra", pos, pos, None, None, None, self.now()
+        )
+        self.register_read(portion)
+        self.db.mark_read(did, self.now())
+        for m in format_portion("", portion, ""):
+            await context.bot.send_message(self.chat_id(), m, parse_mode=HTML, reply_markup=keyboard(did, read=True))
+
+    async def on_text(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if not self.allowed(update) or not update.message:
+            return
+        text = update.message.text
+        if self.db.get("awaiting_reflection"):
+            self.db.add_note("reflexion", text, self.now())
+            self.db.set("awaiting_reflection", "")
+            await update.message.reply_text("Guardado 🤍 Lo tendré en cuenta.")
+        else:
+            self.db.add_note("contexto", text, self.now())
+            await update.message.reply_text("Anotado. Lo usaré para hablarte estos días.")
+
+    async def post_init(self, app: Application) -> None:
+        await app.bot.set_my_commands(
+            [
+                BotCommand("ahora", "Mándame la porción ya"),
+                BotCommand("progreso", "Racha, khatma y hasanat"),
+                BotCommand("contexto", "Cuéntame qué estás viviendo"),
+                BotCommand("posicion", "Saltar a una aleya (ej. 18:1)"),
+                BotCommand("ayuda", "Cómo funciona"),
+            ]
+        )
+
+
+def build_app(cfg: config_mod.Config) -> Application:
+    os.makedirs(cfg.data_dir, exist_ok=True)
+    db = DB(os.path.join(cfg.data_dir, "bot.db"))
+    quran = Quran.load(cfg.data_dir, cfg.translation)
+    bot = CoranBot(cfg, db, quran)
+    app = (
+        Application.builder()
+        .token(cfg.telegram_token)
+        .defaults(Defaults(tzinfo=bot.tz))
+        .post_init(bot.post_init)
+        .build()
+    )
+    app.add_handler(CommandHandler("start", bot.cmd_start))
+    app.add_handler(CommandHandler("ahora", bot.cmd_ahora))
+    app.add_handler(CommandHandler("progreso", bot.cmd_progreso))
+    app.add_handler(CommandHandler("contexto", bot.cmd_contexto))
+    app.add_handler(CommandHandler("posicion", bot.cmd_posicion))
+    app.add_handler(CommandHandler("ayuda", bot.cmd_ayuda))
+    app.add_handler(CallbackQueryHandler(bot.on_button))
+    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, bot.on_text))
+    app.job_queue.run_daily(bot.schedule_today, time=time(0, 5, tzinfo=bot.tz), name="planner")
+    app.job_queue.run_once(bot.schedule_today, when=5)
+    app.bot_data["coran"] = bot
+    return app
+
+
+def main() -> None:
+    logging.basicConfig(format="%(asctime)s %(levelname)s %(name)s: %(message)s", level=logging.INFO)
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    cfg = config_mod.load()
+    if not cfg.telegram_token:
+        raise SystemExit("Falta TELEGRAM_TOKEN en el archivo .env")
+    build_app(cfg).run_polling(allowed_updates=Update.ALL_TYPES)
+
+
+if __name__ == "__main__":
+    main()

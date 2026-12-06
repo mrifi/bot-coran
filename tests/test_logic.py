@@ -1,0 +1,214 @@
+"""Tests offline: Corán sintético, sin Telegram ni IA."""
+import asyncio
+import json
+import random
+from datetime import time, timedelta
+from types import SimpleNamespace
+
+import pytest
+
+from bot import config as config_mod
+from bot import copywriting as cw
+from bot.db import DB
+from bot.main import CoranBot, build_app, format_portion, keyboard
+from bot.quran import TOTAL_AYAT, Quran, count_letters, ref
+
+# 114 suras sintéticas que suman 6236 aleyas
+SIZES = [7, 286] + [52] * 112
+SIZES[-1] += TOTAL_AYAT - sum(SIZES)
+
+
+def fake_quran() -> Quran:
+    ayat, n = [], 1
+    for s, size in enumerate(SIZES, start=1):
+        for a in range(1, size + 1):
+            # árabe con harakat: "بِسْمِ" -> 3 letras
+            ar = "بِسْمِ " * (60 if (s, a) == (2, 282) else 10)
+            ayat.append({"n": n, "surah": s, "surah_name": f"Sura{s}", "surah_ar": "س", "ayah": a,
+                         "ar": ar.strip(), "es": f"Traducción {s}:{a} <tag> & cosas"})
+            n += 1
+    return Quran(ayat)
+
+
+@pytest.fixture
+def bot(tmp_path, monkeypatch):
+    monkeypatch.setenv("DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "")
+    cfg = config_mod.load()
+    return CoranBot(cfg, DB(str(tmp_path / "t.db")), fake_quran())
+
+
+def test_count_letters_ignores_harakat():
+    assert count_letters("بِسْمِ") == 3
+    assert count_letters("ٱللَّهِ") == 4  # alif wasla, lam, lam, ha
+
+
+def test_portion_stops_at_min_letters_and_surah_end():
+    q = fake_quran()
+    p = q.portion(1, 150, 5)  # 30 letras por aleya -> 5 aleyas
+    assert [a["ayah"] for a in p] == [1, 2, 3, 4, 5]
+    p = q.portion(6, 150, 5)  # sura 1 acaba en la 7
+    assert [a["ayah"] for a in p] == [6, 7]
+    assert ref(p) == "Sura1 (1:6-7)"
+    long = q.find(2, 282)
+    assert len(q.portion(long, 150, 5)) == 1
+
+
+def test_read_advances_streak_and_khatma(bot):
+    p = bot.q.portion(1, 150, 5)
+    bot.register_read(p)
+    assert bot.db.get_int("position") == 6
+    assert bot.current_streak() == 1
+    # mismo día no suma racha
+    bot.register_read(bot.q.portion(6, 150, 5))
+    assert bot.current_streak() == 1
+    # ayer leído -> racha 2
+    yesterday = (bot.now().date() - timedelta(days=1)).isoformat()
+    bot.db.set("last_read_day", yesterday)
+    bot.register_read(bot.q.portion(8, 150, 5))
+    assert bot.current_streak() == 2
+    # hace 3 días -> racha rota
+    bot.db.set("last_read_day", (bot.now().date() - timedelta(days=3)).isoformat())
+    assert bot.current_streak() == 0
+    # khatma
+    bot.db.set("position", TOTAL_AYAT)
+    assert bot.register_read([bot.q.get(TOTAL_AYAT)]) is True
+    assert bot.db.get_int("position") == 1 and bot.db.get_int("khatmas") == 1
+
+
+def test_format_escapes_and_splits():
+    q = fake_quran()
+    msgs = format_portion("Gancho <b>", q.portion(1, 150, 5), "¿Pregunta?")
+    assert len(msgs) == 1 and "&lt;tag&gt; &amp;" in msgs[0] and "Gancho &lt;b&gt;" in msgs[0]
+    big = [dict(a, es="x" * 1500) for a in q.portion(1, 150, 5)]
+    assert all(len(m) <= 3900 for m in format_portion("h", big, "q"))
+
+
+def test_parse_ai_and_fallback():
+    assert cw.parse_ai('blah {"gancho": "Hola", "pregunta": "¿Y tú?"} blah') == ("Hola", "¿Y tú?")
+    assert cw.parse_ai("no json") is None
+    assert cw.parse_ai('{"gancho": ""}') is None
+    stats = {"racha": 3, "khatma": "1.0", "letras": 100, "hasanat": 1000, "sin_leer": 0}
+    for _ in range(30):
+        h, q = cw.fallback(stats)
+        assert "{" not in h and h
+
+
+def test_pick_angle_rotates():
+    rng = random.Random(1)
+    for _ in range(50):
+        a = cw.pick_angle(["pregunta", "tiempo"], has_notes=False, rng=rng)
+        assert a not in ("pregunta", "tiempo", "contexto")
+    stats = {"racha": 0, "khatma": "0.0", "letras": 10, "hasanat": 100, "sin_leer": 2}
+    for angle in cw.ANGLES:
+        assert cw.build_user_prompt(angle, "R", "T", stats, ["n"], [], ["h"])
+    assert "SEGUNDO aviso" in cw.build_user_prompt(None, "R", "T", stats, [], [], [])
+
+
+class FakeBot:
+    def __init__(self):
+        self.sent = []
+
+    async def send_message(self, chat, text, **kw):
+        self.sent.append((chat, text, kw.get("reply_markup")))
+
+
+def test_send_portion_without_ai_uses_fallback(bot):
+    fb = FakeBot()
+    assert asyncio.run(bot.send_portion(fb)) is None  # sin /start no envía
+    bot.db.set("owner_chat_id", 42)
+    did = asyncio.run(bot.send_portion(fb))
+    assert did and fb.sent[0][0] == 42 and "Sura1 (1:1-5)" in fb.sent[0][1]
+    d = bot.db.delivery(did)
+    assert d["angle"] in cw.ANGLES and d["hook"]
+    assert bot.db.daily_for_day(bot.today())["id"] == did
+    assert bot.db.unread_streak() == 1
+
+
+def test_buttons_flow(bot):
+    bot.db.set("owner_chat_id", 42)
+    fb = FakeBot()
+    did = asyncio.run(bot.send_portion(fb))
+
+    class Q:
+        def __init__(self, data):
+            self.data = data
+            self.answers = []
+
+        async def answer(self, text=None):
+            self.answers.append(text)
+
+        async def edit_message_reply_markup(self, markup):
+            self.markup = markup
+
+    ctx = SimpleNamespace(bot=fb)
+    upd = lambda q: SimpleNamespace(callback_query=q, effective_user=SimpleNamespace(id=1))
+    q = Q(f"read:{did}")
+    asyncio.run(bot.on_button(upd(q), ctx))
+    assert bot.db.delivery(did)["read_at"] and bot.db.get_int("position") == 6
+    assert "Racha: <b>1</b>" in fb.sent[-1][1]
+    assert bot.db.get("awaiting_reflection") == str(did)
+    q2 = Q(f"read:{did}")
+    asyncio.run(bot.on_button(upd(q2), ctx))
+    assert q2.answers == ["Ya estaba contada ✅"] and bot.db.get_int("position") == 6
+    q3 = Q(f"more:{did}")
+    asyncio.run(bot.on_button(upd(q3), ctx))
+    assert bot.db.get_int("position") == 7 and "Sura1 (1:6)" in fb.sent[-1][1]
+    q4 = Q(f"explain:{did}")
+    asyncio.run(bot.on_button(upd(q4), ctx))
+    assert "tafsir Ibn Kathir" in fb.sent[-1][1]
+
+
+def test_keyboard():
+    assert len(keyboard(1).inline_keyboard) == 2
+    assert len(keyboard(1, read=True).inline_keyboard) == 1
+
+
+def test_build_app(tmp_path, monkeypatch):
+    monkeypatch.setenv("DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("TELEGRAM_TOKEN", "123456:ABCDEF")
+    q = fake_quran()
+    with open(tmp_path / "quran_es.garcia.json", "w", encoding="utf-8") as f:
+        json.dump(q.ayat, f)
+    app = build_app(config_mod.load())
+    names = [j.name for j in app.job_queue.jobs()]
+    assert "planner" in names
+
+
+class FakeJQ:
+    def __init__(self):
+        self.jobs = []
+
+    def get_jobs_by_name(self, name):
+        return [j for j in self.jobs if j["name"] == name]
+
+    def run_once(self, cb, when, data=None, name=None):
+        self.jobs.append({"cb": cb, "when": when, "data": data, "name": name})
+
+
+def test_schedule_today(bot, monkeypatch):
+    from bot import prayer
+
+    async def fajr(*a):
+        return time(6, 40)
+
+    monkeypatch.setattr(prayer, "fajr_time", fajr)
+    jq = FakeJQ()
+    ctx = SimpleNamespace(job_queue=jq)
+    asyncio.run(bot.schedule_today(ctx))
+    daily = jq.get_jobs_by_name("daily")
+    now = bot.now()
+    if now.time() < time(6, 55):
+        assert daily and daily[0]["when"].time() == time(6, 55)
+    elif now.time() < time(21, 0):
+        assert daily and daily[0]["when"] > now
+    else:
+        assert not daily
+    # con la diaria ya enviada y sin leer -> programa el segundo aviso (si cabe hoy)
+    bot.db.set("owner_chat_id", 1)
+    did = asyncio.run(bot.send_portion(FakeBot()))
+    jq2 = FakeJQ()
+    asyncio.run(bot.schedule_today(SimpleNamespace(job_queue=jq2)))
+    asyncio.run(bot.schedule_today(SimpleNamespace(job_queue=jq2)))
+    assert len(jq2.get_jobs_by_name(f"followup-{did}")) <= 1
+    assert not jq2.get_jobs_by_name("daily")
