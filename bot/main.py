@@ -382,7 +382,7 @@ class CoranBot:
             pass
         st = self.stats()
         text = (
-            f"✅ Hecho. Racha: <b>{st['racha']}</b> días · Khatma: {st['khatma']}% · "
+            f"✅ Hecho. Racha: <b>{st['racha']}</b> {'día' if st['racha'] == 1 else 'días'} · Khatma: {st['khatma']}% · "
             f"+≈{letters_of(portion) * 10} hasanat"
         )
         if khatma:

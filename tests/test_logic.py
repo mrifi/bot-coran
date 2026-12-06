@@ -146,7 +146,7 @@ def test_buttons_flow(bot):
     q = Q(f"read:{did}")
     asyncio.run(bot.on_button(upd(q), ctx))
     assert bot.db.delivery(did)["read_at"] and bot.db.get_int("position") == 6
-    assert "Racha: <b>1</b>" in fb.sent[-1][1]
+    assert "Racha: <b>1</b> día ·" in fb.sent[-1][1]
     assert bot.db.get("awaiting_reflection") == str(did)
     q2 = Q(f"read:{did}")
     asyncio.run(bot.on_button(upd(q2), ctx))
