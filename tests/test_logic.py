@@ -273,6 +273,9 @@ FAKE_HADEETH = {
     "3": {"id": "3", "title": "Hadiz", "hadeeth": "Las acciones son según las intenciones.",
           "hadeeth_ar": "إنما الأعمال بالنيات", "attribution": "Hadiz acordado", "grade": "Auténtico",
           "explanation": "Sobre la intención.", "hints": ["Purifica tu intención"]},
+    "4": {"id": "4", "title": "Historia de Ka'b", "hadeeth": "Relato largo... espero que Al-lah me preserve. " * 60,
+          "hadeeth_ar": "قصة طويلة " * 400, "attribution": "Hadiz acordado", "grade": "Auténtico",
+          "explanation": "Larga.", "hints": []},
 }
 
 
@@ -281,7 +284,7 @@ def fake_get(fail=False):
         if fail:
             raise RuntimeError("sin red")
         if path == "/hadeeths/list/":
-            ids = {"313": ["1", "2"], "307": ["2"], "5": ["3"], "3": ["3"]}.get(params["category_id"], [])
+            ids = {"313": ["1", "2", "4"], "307": ["2"], "321": ["4"], "5": ["3", "4"], "3": ["3"]}.get(params["category_id"], [])
             return {"data": [{"id": i} for i in ids], "meta": {"last_page": "1"}}
         return FAKE_HADEETH[params["id"]]
     return _get
@@ -305,6 +308,7 @@ def test_themes_for():
     assert "rizq" in themes_for("Te pido un SUSTENTO halal")
     assert "proteccion" in themes_for("me refugio en Ti")
     assert "perdon" in themes_for("Perdóname mis pecados")
+    assert "proteccion" not in themes_for("espero que Al-lah me preserve en lo que me queda")
 
 
 def test_hadiz_and_dua_flow(bot, monkeypatch, tmp_path):
@@ -312,11 +316,13 @@ def test_hadiz_and_dua_flow(bot, monkeypatch, tmp_path):
     monkeypatch.setattr(hzmod.HadeethEnc, "_get", fake_get())
     bot.db.set("owner_chat_id", 42)
     fb = FakeBot()
-    asyncio.run(bot.send_hadiz(fb))
+    for _ in range(10):
+        asyncio.run(bot.send_hadiz(fb))
+        assert "Relato largo" not in fb.sent[-1][1]  # demasiado largo para /hadiz
     text = fb.sent[-1][1]
     assert "Las acciones son según las intenciones." in text and "Hadiz acordado · Auténtico" in text
     assert "hadeethenc.com/es/browse/hadith/3" in text
-    assert bot.db.seen("hadiz") == {"3"}
+    assert bot.db.seen("hadiz") == {"3"}  # el largo nunca se envía
 
     asyncio.run(bot.send_dua(fb, "rizq"))
     rizq_text = "".join(m[1] for m in fb.sent[-3:])
@@ -325,6 +331,7 @@ def test_hadiz_and_dua_flow(bot, monkeypatch, tmp_path):
     keys = {d["key"]: d for d in items}
     assert "ansiedad" in keys["h:2"]["themes"] and "proteccion" in keys["h:2"]["themes"]  # forzado + palabras
     assert "rizq" in keys["h:1"]["themes"]
+    assert "h:4" not in keys  # los relatos largos no son duas
     for _ in range(20):
         asyncio.run(bot.send_dua(fb, "proteccion"))
     assert any("Me refugio" in m[1] for m in fb.sent)

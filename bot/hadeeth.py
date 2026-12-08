@@ -23,8 +23,14 @@ LANG = "es"
 # Categorías raíz para /hadiz (id -> peso aproximado = nº de hadices)
 HADIZ_CATS = {"5": 684, "3": 416}  # Virtudes y modales · Doctrina
 
-# Categorías de súplicas y dhikr, con tema forzado si aplica
-DUA_CATS = {"313": None, "307": "ansiedad", "308": None, "302": None, "301": None, "321": "perdon"}
+# Categorías de súplicas y dhikr, con tema forzado si aplica.
+# (Tawba, 321, se excluye: tiene relatos largos que no son súplicas)
+DUA_CATS = {"313": None, "307": "ansiedad", "308": None, "302": None, "301": None}
+
+# Una dua es corta; los relatos largos se descartan aunque estén en estas categorías
+DUA_MAX_ES = 900
+DUA_MAX_AR = 800
+HADIZ_MAX_AR = 1600
 
 THEMES = {
     "rizq": "💰 Rizq (sustento)",
@@ -38,8 +44,8 @@ THEMES = {
 
 KEYWORDS = {
     "rizq": ["sustento", "provision", "riqueza", "pobreza", "deuda", "halal", "bienes", "bendicion", "suficien"],
-    "proteccion": ["proteg", "refugio", "amparo", "dano", "satan", "shaytan", "envidia", "resguard", "preserv",
-                   "mal de", "maldad"],
+    "proteccion": ["proteg", "refugio", "amparo", "dano", "satan", "shaytan", "envidia", "resguard",
+                   "mal de", "maldad"],  # sin "preserv": daba falsos positivos
     "perdon": ["perdon", "pecado", "fuego", "infierno", "paraiso", "arrepent", "misericordia", "salva",
                "absuelv", "faltas"],
     "hidaya": ["guia", "guiame", "rectitud", "firme", "corazon", "conocimiento", "camino recto", "fe "],
@@ -143,10 +149,14 @@ class HadeethEnc:
     async def random_hadiz(self, seen: set[str], max_len: int = 1400) -> dict | None:
         cats = list(HADIZ_CATS)
         cat = random.choices(cats, weights=[HADIZ_CATS[c] for c in cats])[0]
-        ids = [i for i in await self.ids(cat) if i not in seen] or await self.ids(cat)
-        for hid in random.sample(ids, min(6, len(ids))):
+        all_ids = await self.ids(cat)
+        fresh = [i for i in all_ids if i not in seen]
+        old = [i for i in all_ids if i in seen]
+        random.shuffle(fresh)
+        random.shuffle(old)
+        for hid in (fresh[:8] + old[:4]):  # primero no vistos; si ninguno vale, se repite alguno
             h = await self.one(hid)
-            if h.get("hadeeth") and len(h["hadeeth"]) <= max_len:
+            if h.get("hadeeth") and len(h["hadeeth"]) <= max_len and len(h.get("hadeeth_ar", "")) <= HADIZ_MAX_AR:
                 return h
         return None
 
@@ -165,6 +175,8 @@ class HadeethEnc:
                 try:
                     for hid in await self.ids(cat):
                         h = await self.one(hid)
+                        if len(h.get("hadeeth", "")) > DUA_MAX_ES or len(h.get("hadeeth_ar", "")) > DUA_MAX_AR:
+                            continue  # relato largo, no una súplica
                         th = themes_for(f"{h.get('title', '')} {h.get('hadeeth', '')}")
                         if forced:
                             th.add(forced)
