@@ -9,7 +9,10 @@ Bot privado de Telegram que te manda cada día tu porción del Corán unos minut
 - **Segundo aviso** si no la has leído en 5 horas, con otro ángulo y nunca después de las 22:00.
 - **Botones**: ✅ Leído · 💡 Explícamela (resumen sencillo, no sustituye a un tafsir) · ➕ Más (otra porción del mismo tamaño).
 - **/hadiz**: un hadiz con texto árabe, traducción revisada, dalil (quién lo registró y grado) y botón de explicación de sabios. Fuente: [HadeethEnc](https://hadeethenc.com/es).
-- **/dua**: duas del Corán y de la Sunna por tema (rizq, protección, perdón y salvación, hidaya, ansiedad, salud, familia), siempre con su dalil.
+- **/dua**: duas del Corán y de la Sunna por tema (rizq, agradecimiento, protección, perdón, hidaya, paciencia, ansiedad, salud, familia, conocimiento, decisiones, viaje, mañana y tarde, antes de dormir), siempre con su dalil.
+- **Transliteración** en cada aleya (edición `en.transliteration` de alquran.cloud) y en la parte recitable de las duas de la Sunna (aproximada con IA, comprobando que el árabe es literal del hadiz). Se activa o desactiva con `/transliteracion`.
+- **Explicaciones sencillas**: la IA resume en lenguaje llano la explicación de los sabios de HadeethEnc, con botón para ver la original.
+- **Conversación**: si le escribes, entiende si es tu reflexión, algo de tu vida o una duda, y te contesta.
 - **Sin texto religioso inventado**: hadices y duas salen de fuentes verificadas, nunca de la IA.
 - **Comandos**: /ahora · /progreso · /hadiz · /dua · /porcion · /ciudad Tetouan, Morocco · /posicion 18:1 · /contexto · /ayuda
 - **De viaje**: `/ciudad` cambia la ciudad desde Telegram; la zona horaria y el método de cálculo (p. ej. Marruecos) se ajustan solos.

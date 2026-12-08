@@ -25,7 +25,7 @@ def fake_quran() -> Quran:
             # árabe con harakat: "بِسْمِ" -> 3 letras
             ar = "بِسْمِ " * (60 if (s, a) == (2, 282) else 10)
             ayat.append({"n": n, "surah": s, "surah_name": f"Sura{s}", "surah_ar": "س", "ayah": a,
-                         "ar": ar.strip(), "es": f"Traducción {s}:{a} <tag> & cosas"})
+                         "ar": ar.strip(), "es": f"Traducción {s}:{a} <tag> & cosas", "tl": f"translit {s}:{a}"})
             n += 1
     return Quran(ayat)
 
@@ -111,6 +111,9 @@ class FakeBot:
 
     async def send_message(self, chat, text, **kw):
         self.sent.append((chat, text, kw.get("reply_markup")))
+
+    async def send_chat_action(self, chat, action):
+        pass
 
 
 def test_send_portion_without_ai_uses_fallback(bot):
@@ -298,7 +301,7 @@ def test_quran_dua_refs_exist_in_real_mushaf():
             56, 40, 31, 50, 40, 46, 42, 29, 19, 36, 25, 22, 17, 19, 26, 30, 20, 15, 21, 11, 8, 8, 19, 5, 8, 8, 11,
             11, 8, 3, 9, 5, 4, 7, 3, 6, 3, 5, 4, 5, 6]
     assert sum(real) == TOTAL_AYAT
-    for s, a, b, themes in QURAN_DUAS:
+    for s, a, b, themes, note in QURAN_DUAS:
         assert 1 <= a <= b <= real[s - 1], (s, a, b)
         assert themes
 
@@ -361,3 +364,111 @@ def test_pack_never_exceeds_limit():
     from bot.main import pack
     msgs = pack([("a" * 9000, ""), ("b" * 100, "\n")])
     assert all(len(m) <= 3900 for m in msgs) and "".join(msgs).count("a") == 9000
+
+
+
+# ---------- transliteración, explicación sencilla y conversación ----------
+def fake_ai(answer):
+    calls = []
+
+    async def complete(cfg, system, user, max_tokens=400):
+        calls.append((system, user))
+        return answer(system, user) if callable(answer) else answer
+    complete.calls = calls
+    return complete
+
+
+def test_translit_in_portion_and_toggle(bot):
+    bot.db.set("owner_chat_id", 42)
+    fb = FakeBot()
+    asyncio.run(bot.send_portion(fb))
+    assert "<i>translit 1:1</i>" in fb.sent[-1][1]
+    replies = []
+    msg = SimpleNamespace(reply_text=lambda t: replies.append(t) or asyncio.sleep(0))
+    upd = SimpleNamespace(effective_user=SimpleNamespace(id=1), message=msg)
+    asyncio.run(bot.cmd_transliteracion(upd, SimpleNamespace(args=["off"])))
+    assert not bot.translit()
+    asyncio.run(bot.cmd_ahora(upd, SimpleNamespace(bot=fb)))
+    assert "translit" not in fb.sent[-1][1]
+
+
+def test_recitation_must_be_literal(bot, monkeypatch):
+    from bot import ai as aimod
+    src = "عن أبي هريرة قال: كان النبي يقول: اللَّهُمَّ إِنِّي أَسْأَلُكَ الْهُدَى وَالتُّقَى"
+    monkeypatch.setattr(aimod, "complete", fake_ai('{"arabe": "اللهم إني أسألك الهدى والتقى", '
+                                                   '"transliteracion": "Allaahumma innii as\'aluka al-hudaa"}'))
+    r = asyncio.run(bot.assist.recitation("10", src))
+    assert r and r[1].startswith("Allaahumma")
+    monkeypatch.setattr(aimod, "complete", fake_ai('{"arabe": "اللهم ارزقني مالا كثيرا", "transliteracion": "x"}'))
+    assert asyncio.run(bot.assist.recitation("11", src)) is None  # inventado: se descarta
+    assert asyncio.run(bot.assist.recitation("11", src)) is None  # y queda cacheado como inválido
+
+
+def test_simple_explanation_buttons(bot, monkeypatch):
+    from bot import ai as aimod
+    from bot import hadeeth as hzmod
+    monkeypatch.setattr(hzmod.HadeethEnc, "_get", fake_get())
+    monkeypatch.setattr(aimod, "complete", fake_ai("Idea sencilla.\nPara tu día: algo."))
+    bot.db.set("owner_chat_id", 42)
+    fb = FakeBot()
+
+    class Q:
+        def __init__(self, data):
+            self.data = data
+        async def answer(self, *a):
+            pass
+    upd = lambda d: SimpleNamespace(callback_query=Q(d), effective_user=SimpleNamespace(id=1))
+    asyncio.run(bot.on_button(upd("hzx:3"), SimpleNamespace(bot=fb)))
+    assert "Explicación sencilla" in fb.sent[-1][1] and "Para tu día" in fb.sent[-1][1]
+    asyncio.run(bot.on_button(upd("hzo:3"), SimpleNamespace(bot=fb)))
+    assert "Sobre la intención." in fb.sent[-1][1]
+    asyncio.run(bot.on_button(upd("hzt:3"), SimpleNamespace(bot=fb)))
+    assert "Transliteración" in fb.sent[-1][1]
+
+
+def test_chat_understands_question_vs_reflection(bot, monkeypatch):
+    from bot import ai as aimod
+    bot.db.set("owner_chat_id", 42)
+    fb = FakeBot()
+    did = asyncio.run(bot.send_portion(fb))
+    bot.db.conn.execute("UPDATE deliveries SET question='¿Qué harás hoy?' WHERE id=?", (did,))
+    bot.db.set("awaiting_reflection", did)
+
+    def answer(system, user):
+        if "Bismillah" in user or "SU MENSAJE: no he entendido" in user:
+            return '{"tipo": "pregunta", "guardar": "", "respuesta": "Te lo explico más fácil: ..."}'
+        return '{"tipo": "reflexion", "guardar": "", "respuesta": "Bien visto."}'
+    fake = fake_ai(answer)
+    monkeypatch.setattr(aimod, "complete", fake)
+    replies = []
+    chat = SimpleNamespace(id=42)
+    mk = lambda t: SimpleNamespace(effective_user=SimpleNamespace(id=1), effective_chat=chat,
+                                   message=SimpleNamespace(text=t, reply_text=lambda r: replies.append(r) or asyncio.sleep(0)))
+    ctx = SimpleNamespace(bot=fb)
+    asyncio.run(bot.on_text(mk("no he entendido bien la pregunta"), ctx))
+    assert replies[-1].startswith("Te lo explico")
+    assert bot.db.get("awaiting_reflection")  # sigue esperando la reflexión
+    assert "¿Qué harás hoy?" in fake.calls[-1][1] and "PORCIÓN DE HOY" in fake.calls[-1][1]
+    asyncio.run(bot.on_text(mk("Iba a mirar el móvil primero"), ctx))
+    assert replies[-1] == "Bien visto." and not bot.db.get("awaiting_reflection")
+    assert any("mirar el móvil" in n for n in bot.db.recent_notes("reflexion", 5))
+    assert "Él: no he entendido" in fake.calls[-1][1]  # lleva el historial
+
+
+def test_chat_without_ai_falls_back(bot):
+    replies = []
+    upd = SimpleNamespace(effective_user=SimpleNamespace(id=1), effective_chat=SimpleNamespace(id=1),
+                          message=SimpleNamespace(text="hola", reply_text=lambda r: replies.append(r) or asyncio.sleep(0)))
+    asyncio.run(bot.on_text(upd, SimpleNamespace(bot=FakeBot())))
+    assert replies[-1].startswith("Anotado")
+
+
+def test_new_dua_themes(bot, monkeypatch):
+    from bot import hadeeth as hzmod
+    from bot.main import DUA_ALIASES
+    monkeypatch.setattr(hzmod.HadeethEnc, "_get", fake_get())
+    items = asyncio.run(bot.hz.duas(bot.q))
+    themes = set().union(*(set(d["themes"]) for d in items))
+    for t in ("shukr", "sabr", "viaje", "dormir", "manana", "conocimiento"):
+        assert t in themes, t
+    assert DUA_ALIASES["agradecimiento"] == "shukr"

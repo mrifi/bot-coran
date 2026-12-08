@@ -24,6 +24,12 @@ CREATE TABLE IF NOT EXISTS seen (
     ts TEXT NOT NULL,
     PRIMARY KEY (kind, item)
 );
+CREATE TABLE IF NOT EXISTS chat (
+    id INTEGER PRIMARY KEY,
+    ts TEXT NOT NULL,
+    role TEXT NOT NULL,
+    text TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS notes (
     id INTEGER PRIMARY KEY,
     ts TEXT NOT NULL,
@@ -116,6 +122,20 @@ class DB:
     def seen(self, kind: str) -> set[str]:
         rows = self.conn.execute("SELECT item FROM seen WHERE kind=?", (kind,)).fetchall()
         return {r["item"] for r in rows}
+
+    def last_with_question(self):
+        return self.conn.execute(
+            "SELECT * FROM deliveries WHERE question IS NOT NULL AND question != '' ORDER BY id DESC LIMIT 1"
+        ).fetchone()
+
+    # ---- conversación ----
+    def add_chat(self, role: str, text: str, now: datetime) -> None:
+        self.conn.execute("INSERT INTO chat(ts, role, text) VALUES(?,?,?)", (now.isoformat(), role, text))
+        self.conn.commit()
+
+    def recent_chat(self, n: int = 6) -> list[str]:
+        rows = self.conn.execute("SELECT role, text FROM chat ORDER BY id DESC LIMIT ?", (n,)).fetchall()
+        return [f"{'Él' if r['role'] == 'user' else 'Tú'}: {r['text']}" for r in reversed(rows)]
 
     # ---- notes ----
     def add_note(self, kind: str, text: str, now: datetime) -> None:

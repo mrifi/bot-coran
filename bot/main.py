@@ -17,6 +17,7 @@ from telegram.ext import (
 )
 
 from . import ai, prayer
+from .assist import Assist
 from . import hadeeth as hz
 from . import config as config_mod
 from . import copywriting as cw
@@ -24,12 +25,10 @@ from .db import DB
 from .quran import (
     TOTAL_AYAT,
     Quran,
-    arabic_block,
-    arabic_parts,
+    ayah_parts,
     letters_of,
     ref,
     translation_block,
-    translation_parts,
 )
 
 log = logging.getLogger("bot-coran")
@@ -47,6 +46,11 @@ PORTIONS = {
 
 def esc(s: str) -> str:
     return html.escape(s or "", quote=False)
+
+
+def esc_ayah(s: str) -> str:
+    """Escapa una pieza de aleya y pone la transliteración en cursiva."""
+    return esc(s).replace("\x00", "<i>").replace("\x01", "</i>")
 
 
 def keyboard(delivery_id: int, read: bool = False) -> InlineKeyboardMarkup:
@@ -85,24 +89,27 @@ def pack(parts: list[tuple[str, str]]) -> list[str]:
     return msgs
 
 
-def format_portion(hook: str, portion: list[dict], question: str) -> list[str]:
-    """Junta cabecera, árabe, traducción y pregunta en mensajes de ≤ MAX_MSG sin cortar aleyas."""
+def format_portion(hook: str, portion: list[dict], question: str, translit: bool = True) -> list[str]:
+    """Cabecera, cada aleya (árabe + transliteración + traducción) y pregunta, sin cortar aleyas."""
     head = f"<b>{esc(hook)}</b>\n\n📖 <b>{esc(ref(portion))}</b>" if hook else f"📖 <b>{esc(ref(portion))}</b>"
     parts = [(head, "")]
-    parts += [(esc(t), "\n\n" if i == 0 else " ") for i, t in enumerate(arabic_parts(portion))]
-    parts += [(esc(t), "\n\n" if i == 0 else "\n") for i, t in enumerate(translation_parts(portion))]
+    parts += [(esc_ayah(t), "\n\n") for t in ayah_parts(portion, translit)]
     if question:
         parts.append((f"<i>🤔 {esc(question)}</i>", "\n\n"))
     return pack(parts)
 
 
-def format_hadeeth(h: dict, title: str) -> list[str]:
+def format_hadeeth(h: dict, title: str, recite: tuple[str, str] | None = None) -> list[str]:
     parts = [(f"<b>{title}</b>", "")]
+    if recite:
+        parts.append((f"🗣️ <b>Para recitar:</b>\n{esc(recite[0])}\n<i>{esc(recite[1])}</i>", "\n\n"))
     if h.get("hadeeth_ar"):
         parts.append((esc(h["hadeeth_ar"]), "\n\n"))
     parts.append((esc(h.get("hadeeth", "")), "\n\n"))
     dalil = " · ".join(x for x in (h.get("attribution"), h.get("grade")) if x)
     parts.append((f"📚 <b>Dalil:</b> {esc(dalil)}\n🔗 <a href=\"{hz.link(h['id'])}\">Ver en HadeethEnc</a>", "\n\n"))
+    if recite:
+        parts.append(("<i>Transliteración aproximada hecha con IA.</i>", "\n"))
     return pack(parts)
 
 
@@ -117,7 +124,8 @@ def format_explanation(h: dict) -> list[str]:
 
 
 def dua_menu() -> InlineKeyboardMarkup:
-    rows = [[InlineKeyboardButton(label, callback_data=f"dua:{key}")] for key, label in hz.THEMES.items()]
+    buttons = [InlineKeyboardButton(label, callback_data=f"dua:{key}") for key, label in hz.THEMES.items()]
+    rows = [buttons[i:i + 2] for i in range(0, len(buttons), 2)]
     rows.append([InlineKeyboardButton("🎲 Cualquiera", callback_data="dua:all")])
     return InlineKeyboardMarkup(rows)
 
@@ -129,6 +137,13 @@ DUA_ALIASES = {
     "hidaya": "hidaya", "guia": "hidaya", "guía": "hidaya",
     "ansiedad": "ansiedad", "tristeza": "ansiedad", "dificultad": "ansiedad", "estres": "ansiedad", "estrés": "ansiedad",
     "salud": "salud", "familia": "familia", "hijos": "familia", "padres": "familia",
+    "shukr": "shukr", "agradecimiento": "shukr", "gracias": "shukr", "gratitud": "shukr",
+    "sabr": "sabr", "paciencia": "sabr",
+    "conocimiento": "conocimiento", "estudio": "conocimiento", "examen": "conocimiento",
+    "decisiones": "decisiones", "decision": "decisiones", "istikhara": "decisiones", "istijara": "decisiones",
+    "viaje": "viaje", "viajar": "viaje",
+    "dormir": "dormir", "noche": "dormir",
+    "manana": "manana", "mañana": "manana", "tarde": "manana", "adhkar": "manana",
 }
 
 
@@ -136,6 +151,10 @@ class CoranBot:
     def __init__(self, cfg: config_mod.Config, db: DB, quran: Quran):
         self.cfg, self.db, self.q = cfg, db, quran
         self.hz = hz.HadeethEnc(cfg.data_dir)
+        self.assist = Assist(cfg)
+
+    def translit(self) -> bool:
+        return self.db.get("translit", "on") != "off"
 
     # Ciudad y zona horaria: las de /ciudad si existen, si no las del .env
     @property
@@ -268,7 +287,7 @@ class CoranBot:
             self.today(), kind, portion[0]["n"], portion[-1]["n"], angle, hook, question, self.now()
         )
         self.db.set("awaiting_reflection", "")
-        msgs = format_portion(hook, portion, question)
+        msgs = format_portion(hook, portion, question, self.translit())
         for i, m in enumerate(msgs):
             await bot.send_message(chat, m, parse_mode=HTML, reply_markup=keyboard(did) if i == len(msgs) - 1 else None)
         return did
@@ -453,10 +472,13 @@ class CoranBot:
             await bot.send_message(self.chat_id(), "No he podido conectar con HadeethEnc ahora. Prueba en un rato.")
             return
         self.db.add_seen("hadiz", h["id"], self.now())
-        markup = InlineKeyboardMarkup([[
-            InlineKeyboardButton("💡 Explicación", callback_data=f"hzx:{h['id']}"),
-            InlineKeyboardButton("📜 Otro", callback_data="hz:new"),
-        ]])
+        markup = InlineKeyboardMarkup([
+            [
+                InlineKeyboardButton("💡 Explicación sencilla", callback_data=f"hzx:{h['id']}"),
+                InlineKeyboardButton("🔤 Transliteración", callback_data=f"hzt:{h['id']}"),
+            ],
+            [InlineKeyboardButton("📜 Otro hadiz", callback_data="hz:new")],
+        ])
         await self.send_msgs(bot, format_hadeeth(h, "📜 Hadiz"), markup)
 
     async def send_dua(self, bot, theme: str | None) -> None:
@@ -471,12 +493,12 @@ class CoranBot:
         buttons = [InlineKeyboardButton("🤲 Otra", callback_data=f"dua:{theme or 'all'}")]
         if d["source"] == "quran":
             portion = [self.q.get(n) for n in range(d["start"], d["end"] + 1)]
-            parts = [
-                (f"<b>{esc(label)}</b>", ""),
-                (esc(arabic_block(portion)), "\n\n"),
-                (esc(translation_block(portion)), "\n\n"),
-                (f"📚 <b>Dalil:</b> Corán, {esc(ref(portion))}", "\n\n"),
-            ]
+            parts = [(f"<b>{esc(label)}</b>", "")]
+            parts += [(esc_ayah(t), "\n\n") for t in ayah_parts(portion, self.translit())]
+            dalil = f"📚 <b>Dalil:</b> Corán, {esc(ref(portion))}"
+            if d.get("note"):
+                dalil += f"\n<i>{esc(d['note'])}</i>"
+            parts.append((dalil, "\n\n"))
             msgs = pack(parts)
         else:
             try:
@@ -484,8 +506,12 @@ class CoranBot:
             except Exception:
                 await bot.send_message(self.chat_id(), "No he podido conectar con HadeethEnc. Prueba otra.")
                 return
-            msgs = format_hadeeth(h, esc(label))
-            buttons.insert(0, InlineKeyboardButton("💡 Explicación", callback_data=f"hzx:{d['id']}"))
+            recite = None
+            if self.translit():
+                await bot.send_chat_action(self.chat_id(), "typing")
+                recite = await self.assist.recitation(d["id"], h.get("hadeeth_ar", ""))
+            msgs = format_hadeeth(h, esc(label), recite)
+            buttons.insert(0, InlineKeyboardButton("💡 Explicación sencilla", callback_data=f"hzx:{d['id']}"))
         markup = InlineKeyboardMarkup([buttons, [InlineKeyboardButton("🗂 Temas", callback_data="dua:menu")]])
         await self.send_msgs(bot, msgs, markup)
 
@@ -504,6 +530,20 @@ class CoranBot:
             return
         await self.send_dua(context.bot, theme)
 
+    async def cmd_transliteracion(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if not self.allowed(update):
+            return
+        arg = (context.args[0] if context.args else "").lower()
+        if arg not in ("on", "off", "si", "sí", "no"):
+            estado = "activada" if self.translit() else "desactivada"
+            await update.message.reply_text(
+                f"La transliteración está {estado}.\n/transliteracion on · /transliteracion off"
+            )
+            return
+        on = arg in ("on", "si", "sí")
+        self.db.set("translit", "on" if on else "off")
+        await update.message.reply_text("Transliteración activada." if on else "Transliteración desactivada.")
+
     async def cmd_ayuda(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if not self.allowed(update):
             return
@@ -512,12 +552,13 @@ class CoranBot:
             "/progreso — racha, khatma y hasanat\n"
             "/porcion — elegir cuánto lees cada día\n"
             "/hadiz — un hadiz con su dalil (fuente y grado)\n"
-            "/dua — duas del Corán y la Sunna por tema (rizq, protección, perdón, hidaya…)\n"
+            "/dua — duas del Corán y la Sunna por tema (rizq, agradecimiento, protección, hidaya…)\n"
+            "/transliteracion on|off — mostrar cómo se pronuncia el árabe\n"
             "/posicion 18:1 — saltar a una aleya\n"
             "/ciudad Tetouan, Morocco — cambiar ciudad (horario de Fajr)\n"
             "/contexto texto — cuéntame qué estás viviendo\n"
-            "También puedes escribirme sin comando: lo guardo como contexto "
-            "(o como tu reflexión si acabas de leer)."
+            "También puedes escribirme sin comando: contestar a la pregunta de reflexión, "
+            "contarme cómo vas o preguntarme si no entiendes algo."
         )
 
     # ---------- botones y texto ----------
@@ -526,17 +567,46 @@ class CoranBot:
         if not self.allowed(update):
             await q.answer()
             return
-        if q.data.startswith(("dua:", "hz:", "hzx:")):
+        if q.data.startswith(("dua:", "hz:", "hzx:", "hzo:", "hzt:")):
             await q.answer()
             kind, _, arg = q.data.partition(":")
             if kind == "hz":
                 await self.send_hadiz(context.bot)
-            elif kind == "hzx":
+            elif kind in ("hzx", "hzo", "hzt"):
                 try:
                     h = await self.hz.one(arg)
-                    await self.send_msgs(context.bot, format_explanation(h))
                 except Exception:
-                    await context.bot.send_message(self.chat_id(), "No he podido traer la explicación ahora.")
+                    await context.bot.send_message(self.chat_id(), "No he podido conectar con HadeethEnc ahora.")
+                    return
+                if kind == "hzo":
+                    await self.send_msgs(context.bot, format_explanation(h))
+                elif kind == "hzx":
+                    await context.bot.send_chat_action(self.chat_id(), "typing")
+                    simple = await self.assist.simple_explanation(arg, h)
+                    if not simple:
+                        await self.send_msgs(context.bot, format_explanation(h))
+                        return
+                    msgs = pack([
+                        ("💡 <b>Explicación sencilla</b>", ""),
+                        (esc(simple), "\n\n"),
+                        ("<i>Resumen hecho con IA a partir de la explicación de los sabios de HadeethEnc.</i>", "\n\n"),
+                    ])
+                    markup = InlineKeyboardMarkup(
+                        [[InlineKeyboardButton("📖 Explicación original", callback_data=f"hzo:{arg}")]]
+                    )
+                    await self.send_msgs(context.bot, msgs, markup)
+                else:
+                    await context.bot.send_chat_action(self.chat_id(), "typing")
+                    tl = await self.assist.transliterate(f"hadiz_{arg}", h.get("hadeeth_ar", ""))
+                    if not tl:
+                        await context.bot.send_message(self.chat_id(), "Ahora no puedo hacer la transliteración.")
+                        return
+                    await self.send_msgs(context.bot, pack([
+                        ("🔤 <b>Transliteración</b>", ""),
+                        (f"<i>{esc(tl)}</i>", "\n\n"),
+                        ("<i>Aproximada, hecha con IA. Para pronunciar bien, mejor escucharlo de alguien que sepa.</i>",
+                         "\n\n"),
+                    ]))
             elif arg == "menu":
                 await context.bot.send_message(self.chat_id(), "¿Para qué quieres pedir?", reply_markup=dua_menu())
             else:
@@ -593,7 +663,7 @@ class CoranBot:
         await context.bot.send_message(
             self.chat_id(),
             f"💡 <b>{esc(r)}</b>\n\n{esc(body)}\n\n"
-            "<i>Explicación generada por IA a partir de la traducción. No sustituye a un tafsir.</i>",
+            "<i>Explicación sencilla hecha con IA a partir de la traducción. No sustituye a un tafsir.</i>",
             parse_mode=HTML,
         )
 
@@ -605,7 +675,7 @@ class CoranBot:
         did = self.db.add_delivery(
             self.today(), "extra", portion[0]["n"], portion[-1]["n"], None, None, None, self.now()
         )
-        msgs = format_portion("", portion, "")
+        msgs = format_portion("", portion, "", self.translit())
         for i, m in enumerate(msgs):
             await context.bot.send_message(
                 self.chat_id(), m, parse_mode=HTML, reply_markup=keyboard(did) if i == len(msgs) - 1 else None
@@ -615,13 +685,40 @@ class CoranBot:
         if not self.allowed(update) or not update.message:
             return
         text = update.message.text
-        if self.db.get("awaiting_reflection"):
+        awaiting = bool(self.db.get("awaiting_reflection"))
+        last = self.db.last_with_question()
+        portion = self.portion_of(last) if last else []
+        prompt = cw.build_chat_prompt(
+            ref(portion) if portion else "",
+            translation_block(portion) if portion else "",
+            last["question"] if last else "",
+            awaiting,
+            self.db.recent_notes("contexto", 5),
+            self.db.recent_chat(6),
+            text,
+        )
+        await context.bot.send_chat_action(update.effective_chat.id, "typing")
+        data = cw.parse_chat(await ai.complete(self.cfg, cw.CHAT_SYSTEM.format(name=self.cfg.user_name), prompt, 600))
+        if not data:  # sin IA: comportamiento básico
+            if awaiting:
+                self.db.add_note("reflexion", text, self.now())
+                self.db.set("awaiting_reflection", "")
+                await update.message.reply_text("Guardado 🤍 Lo tendré en cuenta.")
+            else:
+                self.db.add_note("contexto", text, self.now())
+                await update.message.reply_text("Anotado. Lo usaré para hablarte estos días.")
+            return
+        tipo, guardar, respuesta = data
+        if tipo == "reflexion":
             self.db.add_note("reflexion", text, self.now())
             self.db.set("awaiting_reflection", "")
-            await update.message.reply_text("Guardado 🤍 Lo tendré en cuenta.")
-        else:
-            self.db.add_note("contexto", text, self.now())
-            await update.message.reply_text("Anotado. Lo usaré para hablarte estos días.")
+        elif tipo == "contexto":
+            self.db.add_note("contexto", guardar or text, self.now())
+        elif guardar:
+            self.db.add_note("contexto", guardar, self.now())
+        self.db.add_chat("user", text, self.now())
+        self.db.add_chat("bot", respuesta, self.now())
+        await update.message.reply_text(respuesta)
 
     async def post_init(self, app: Application) -> None:
         app.create_task(self.hz.duas(self.q))
@@ -633,6 +730,7 @@ class CoranBot:
                 BotCommand("hadiz", "Un hadiz con su dalil"),
                 BotCommand("dua", "Duas por tema: rizq, protección, hidaya…"),
                 BotCommand("porcion", "Cuánto lees cada día"),
+                BotCommand("transliteracion", "Mostrar u ocultar la pronunciación"),
                 BotCommand("ciudad", "Cambiar ciudad (ej. Tetouan, Morocco)"),
                 BotCommand("posicion", "Saltar a una aleya (ej. 18:1)"),
                 BotCommand("ayuda", "Cómo funciona"),
@@ -660,6 +758,7 @@ def build_app(cfg: config_mod.Config) -> Application:
     app.add_handler(CommandHandler("porcion", bot.cmd_porcion))
     app.add_handler(CommandHandler("hadiz", bot.cmd_hadiz))
     app.add_handler(CommandHandler("dua", bot.cmd_dua))
+    app.add_handler(CommandHandler("transliteracion", bot.cmd_transliteracion))
     app.add_handler(CommandHandler("ayuda", bot.cmd_ayuda))
     app.add_handler(CallbackQueryHandler(bot.on_button))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, bot.on_text))

@@ -44,10 +44,54 @@ Responde SOLO con JSON válido: {{"gancho": "...", "pregunta": "..."}}
 "pregunta": una pregunta de reflexión (≤ 120 caracteres) sobre la porción, aplicada a su vida esta semana, que pueda \
 contestar en una línea."""
 
-EXPLAIN_SYSTEM = """Explicas el Corán a un musulmán de forma sencilla y honesta. Con la traducción que te pasan, explica \
-en 120 palabras como mucho, en español cercano, la idea central de estas aleyas y qué puede aplicar hoy. \
-No inventes causas de revelación, hadices ni opiniones de sabios: si algo requiere tafsir, dilo. \
-Termina con una línea: "Para profundizar: tafsir Ibn Kathir de {ref}." Sin títulos ni listas."""
+EXPLAIN_SYSTEM = """Explica estas aleyas del Corán en español muy sencillo, como se lo contarías a un amigo \
+que no ha estudiado religión. Usa SOLO la traducción que te paso.
+Reglas:
+- Frases cortas, palabras de todos los días. Si necesitas una palabra técnica, explícala entre paréntesis.
+- 2-4 frases con la idea principal. Luego una línea que empiece por "Para tu día:" con un ejemplo concreto \
+de cómo se aplica hoy (trabajo, familia, móvil, preocupaciones…).
+- Máximo 110 palabras. Sin títulos ni markdown.
+- No inventes causas de revelación, hadices ni opiniones de sabios. Si algo necesita tafsir para entenderse, dilo.
+- Termina con una línea: "Para profundizar: tafsir Ibn Kathir de {ref}." """
+
+CHAT_SYSTEM = """Eres el compañero de lectura del Corán de {name}, dentro de su bot privado de Telegram. Cada día \
+le llega una porción del Corán y una pregunta de reflexión. Ahora te ha escrito un mensaje.
+
+Decide qué es su mensaje:
+- "reflexion": responde a la pregunta de reflexión.
+- "contexto": te cuenta algo de su vida (trabajo, familia, ánimo…).
+- "pregunta": te pregunta algo o dice que no ha entendido algo (la pregunta de reflexión, una aleya…).
+- "otro": saludo, agradecimiento, etc.
+
+Cómo responder:
+- Español de España, cercano, frases cortas, como un hermano que le acompaña. Máximo 100 palabras.
+- Si no ha entendido la pregunta de reflexión: explícala con otras palabras y un ejemplo de su día a día, \
+y házsela otra vez más fácil.
+- Si es una reflexión: responde con algo breve que le anime o le haga pensar un poco más. Nada de sermones.
+- Si es una duda sobre la porción: explícala sencillo usando solo la traducción que te paso.
+- PROHIBIDO inventar hadices, aleyas, tafsir u opiniones de sabios. En temas de fiqh (halal/haram, cómo \
+hacer un acto de culto) o decisiones religiosas serias, dile que lo consulte con un imam o un sabio de confianza.
+- Si pide algo que el bot hace con un comando, díselo: /hadiz, /dua, /progreso, /porcion, /ahora.
+
+Responde SOLO JSON: {{"tipo": "reflexion|contexto|pregunta|otro", "guardar": "lo que conviene recordar \
+de él en una frase, o vacío", "respuesta": "tu respuesta"}}"""
+
+
+def build_chat_prompt(portion_ref: str, translation: str, question: str, awaiting: bool,
+                      context_notes: list[str], history: list[str], message: str) -> str:
+    parts = []
+    if portion_ref:
+        parts.append(f"PORCIÓN DE HOY: {portion_ref}\n{translation[:1200]}")
+    if question:
+        estado = "(está pendiente de que la conteste)" if awaiting else ""
+        parts.append(f"PREGUNTA DE REFLEXIÓN DE HOY {estado}: {question}")
+    if context_notes:
+        parts.append("LO QUE SABES DE ÉL:\n" + "\n".join(context_notes))
+    if history:
+        parts.append("CONVERSACIÓN RECIENTE:\n" + "\n".join(history))
+    parts.append(f"SU MENSAJE: {message}")
+    return "\n\n".join(parts)
+
 
 FALLBACK_HOOKS = [
     "Hoy vas a abrir el móvil decenas de veces. Esta es la única vez que va a merecer la pena de verdad.",
@@ -118,3 +162,22 @@ def fallback(stats: dict, followup: bool = False, rng=random) -> tuple[str, str]
     if followup:
         return rng.choice(FALLBACK_FOLLOWUPS), ""
     return rng.choice(FALLBACK_HOOKS).format(**stats), rng.choice(FALLBACK_QUESTIONS)
+
+
+def parse_chat(raw: str | None) -> tuple[str, str, str] | None:
+    if not raw:
+        return None
+    m = re.search(r"\{.*\}", raw, re.S)
+    if not m:
+        return None
+    try:
+        data = json.loads(m.group(0))
+    except json.JSONDecodeError:
+        return None
+    respuesta = str(data.get("respuesta", "")).strip()
+    if not respuesta:
+        return None
+    tipo = str(data.get("tipo", "otro")).strip().lower()
+    if tipo not in ("reflexion", "contexto", "pregunta", "otro"):
+        tipo = "otro"
+    return tipo, str(data.get("guardar", "")).strip()[:300], respuesta[:1500]

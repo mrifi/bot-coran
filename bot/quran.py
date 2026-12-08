@@ -10,6 +10,7 @@ log = logging.getLogger(__name__)
 
 TOTAL_AYAT = 6236
 API = "https://api.alquran.cloud/v1/quran/{edition}"
+TRANSLIT = "en.transliteration"
 AR_DIGITS = str.maketrans("0123456789", "٠١٢٣٤٥٦٧٨٩")
 
 
@@ -47,15 +48,27 @@ class Quran:
         path = os.path.join(data_dir, f"quran_{translation}.json")
         if os.path.exists(path):
             with open(path, encoding="utf-8") as f:
-                return cls(json.load(f))
+                ayat = json.load(f)
+            if "tl" not in ayat[0]:  # caché antigua: añadir transliteración
+                try:
+                    log.info("Descargando la transliteración del Corán...")
+                    for a, t in zip(ayat, _download(TRANSLIT)):
+                        a["tl"] = t["text"]
+                    with open(path, "w", encoding="utf-8") as f:
+                        json.dump(ayat, f, ensure_ascii=False)
+                except Exception as e:
+                    log.warning("Sin transliteración por ahora: %s", e)
+            return cls(ayat)
         log.info("Descargando el Corán (uthmani + %s)...", translation)
         ar = _download("quran-uthmani")
         tr = _download(translation)
+        tl = _download(TRANSLIT)
         ayat = []
-        for a, t in zip(ar, tr):
+        for a, t, l in zip(ar, tr, tl):
             item = {k: v for k, v in a.items() if k != "text"}
             item["ar"] = a["text"]
             item["es"] = t["text"]
+            item["tl"] = l["text"]
             ayat.append(item)
         os.makedirs(data_dir, exist_ok=True)
         with open(path, "w", encoding="utf-8") as f:
@@ -120,3 +133,20 @@ def arabic_block(portion: list[dict]) -> str:
 
 def translation_block(portion: list[dict]) -> str:
     return "\n".join(translation_parts(portion))
+
+
+def ayah_parts(portion: list[dict], translit: bool = True) -> list[str]:
+    """Una pieza por aleya: árabe, transliteración (si hay) y traducción juntas."""
+    out, prev = [], portion[0]["surah"]
+    for a in portion:
+        num = str(a["ayah"]).translate(AR_DIGITS)
+        lines = []
+        if a["surah"] != prev:
+            lines.append(f"— {a['surah_name']} ({a['surah']}) —")
+            prev = a["surah"]
+        lines.append(f"{a['ar']} ﴿{num}﴾")
+        if translit and a.get("tl"):
+            lines.append(f"\x00{a['tl']}\x01")  # marcas para poner en cursiva tras escapar
+        lines.append(f"({a['ayah']}) {a['es']}")
+        out.append("\n".join(lines))
+    return out
