@@ -42,7 +42,7 @@ Bot **privado** de Telegram (un solo usuario: Rifi / Mohamed Rifi) para leer el 
 | `/porcion corta\|media\|pagina\|doble` | Tamaño diario: 150/300/550/1100 letras árabes (máx. 5/12/25/50 aleyas). Por defecto `media`. Desde `media` puede cruzar de sura |
 | `/hadiz` | Hadiz de HadeethEnc con dalil; botones 💡 Explicación sencilla · 🔤 Transliteración · 📜 Otro hadiz |
 | `/dua [tema]` | Sin tema: menú de 14 temas en 2 columnas. Con tema: dua directa |
-| `/transliteracion on\|off` | Mostrar u ocultar la pronunciación |
+| `/transliteracion on\|off` | Mostrar u ocultar la pronunciación. Sin argumento: estado + leyenda de cómo leer cada símbolo (`main.TL_LEGEND`) |
 | `/ciudad Ciudad, País` | Cambia ciudad; zona horaria y método de cálculo se ajustan solos |
 | `/posicion 18:1` | Salta a una aleya |
 | `/contexto texto` | Guarda contexto de su vida (también vale escribir sin comando) |
@@ -85,9 +85,9 @@ tests/test_logic.py  Tests offline (Corán sintético, HadeethEnc e IA simulados
 - `chat`: historial corto de la conversación.
 
 ### Cachés en `/data`
-- `quran_<traducción>.json`: 6236 aleyas con `ar`, `es`, `tl`. Si una caché antigua no tiene `tl`, se descarga la transliteración al arrancar.
+- `quran_<traducción>.json`: 6236 aleyas con `ar`, `es`, `tl` y `tl_src`. Si `tl_src` no es `quran.com`, al arrancar se descarga la transliteración de quran.com (~200 peticiones, 1-2 min la primera vez). Si falla, se queda la que hubiera y se reintenta en el siguiente reinicio.
 - `hadeethenc/`: listas de IDs por categoría (se renuevan cada 30 días) y cada hadiz.
-- `ia_cache/`: `recita_<id>`, `tl_hadiz_<id>`, `sencilla_<id>`. Un `{}` en `recita_` significa "comprobado y no válido".
+- `ia_cache/`: `recita2_<id>`, `tl2_hadiz_<id>`, `sencilla_<id>`. Un `{}` en `recita2_` significa "comprobado y no válido". (El `2` marca el esquema de transliteración de Quran.com; los `recita_`/`tl_` antiguos se ignoran.)
 
 ## 5. Fuentes de datos
 
@@ -95,7 +95,7 @@ tests/test_logic.py  Tests offline (Corán sintético, HadeethEnc e IA simulados
 |---|---|---|
 | Corán árabe | api.alquran.cloud `quran-uthmani` | El bismillah va dentro de la aleya 1 de cada sura |
 | Traducción | api.alquran.cloud `es.garcia` (Isa García) | Usa "Dios". Alternativas: `es.cortes`, `es.bornez`, `es.asad` |
-| Transliteración Corán | api.alquran.cloud `en.transliteration` | Ej.: "Bismillaahir Rahmaanir Raheem" |
+| Transliteración Corán | api.quran.com v4 `verses/by_chapter?words=true` (palabra por palabra, unida) | Letra a letra: 2:2 = "dhālika l-kitābu lā rayba fīhi hudan lil'muttaqīna". **No usar** `en.transliteration` de alquran.cloud: estilo fonético indo-pakistaní (ذ→z, asimila letras: "Zaalikal Kitaabu … udal lilmuttaqeen") |
 | Horarios | api.aladhan.com `timingsByCity` | Devuelve `meta.timezone` |
 | Hadices y duas de la Sunna | hadeethenc.com/api/v1 (Enciclopedia de Hadices Traducidos) | Español revisado, `attribution` (quién lo registró), `grade`, `explanation`, `hints`. Enlace: `hadeethenc.com/es/browse/hadith/<id>` |
 
@@ -113,7 +113,7 @@ tests/test_logic.py  Tests offline (Corán sintético, HadeethEnc e IA simulados
 | Explícamela (Corán) | Solo la traducción | Lenguaje llano; remite a Ibn Kathir; marcado como IA |
 | Explicación sencilla (hadiz) | Explicación y beneficios de HadeethEnc | "Usa SOLO esta información"; botón a la original; marcado |
 | Parte recitable de una dua | `hadeeth_ar` | El árabe devuelto **debe aparecer literalmente** (normalizado) en el original; si no, se descarta |
-| Transliteración de hadiz | `hadeeth_ar` | Marcada como aproximada |
+| Transliteración de hadiz | `hadeeth_ar` | Marcada como aproximada; mismo esquema que Quran.com (`assist.TL_SCHEME`: ā ī ū, th/dh/sh/kh/gh, ḥ ṣ ḍ ṭ ẓ, ʿ, ') |
 | Conversación | Mensaje + porción + pregunta + notas + historial | Prohibido inventar; fiqh → imam; ≤ 100 palabras |
 
 Proveedor actual: **DeepSeek** (`AI_PROVIDER=openai`, `OPENAI_BASE_URL=https://api.deepseek.com/v1`, `OPENAI_MODEL=deepseek-chat`). Se eligió frente a Groq por mejor español y modelo estable. Coste: céntimos al mes.
@@ -156,12 +156,15 @@ pip install -r requirements.txt pytest && python -m pytest -q
 - **Repo público:** simplifica `git pull` desde el VPS; no contiene secretos.
 - **Sin recordatorios de rezo:** ya tiene horarios o adhan; más avisos convierten el bot en ruido y se ignoraría también el Corán. Si algún día hace falta: solo para un rezo concreto que le cueste, o en un bot aparte.
 - **HadeethEnc en vez de hadith-api (fawazahmed0):** esta última no tiene español y trae la cadena de transmisión entera en árabe.
+- **Transliteración de Quran.com y no la de alquran.cloud:** el usuario no podía leer la antigua (confundía ذ con z, letras asimiladas). La nueva es letra a letra con macrones y puntos; se explica con una leyenda en `/transliteracion`.
 - **Consejo dado:** no empezar con `/porcion doble`; mejor constancia con `media` o `pagina` y usar ➕ Más.
 
 ## 11. Historial
 
 - **06-12-2026:** versión inicial (porción tras Fajr, gancho rotatorio, racha, khatma, segundo aviso, Docker). Soporte para DeepSeek y Groq. `/ciudad` con zona horaria automática y planificador horario. Foto del bot generada con Higgsfield (mushaf sobre atril al alba, azul noche y dorado). Plural "1 día". `/porcion` y ➕ Más con porción completa. `/hadiz` y `/dua` con HadeethEnc y duas del Corán.
 - **08-12-2026:** **bug**: `/dua` de protección devolvió el relato de Ka'b ibn Malik (Tabuk), por la categoría Tawba y la palabra "preservar". Arreglado con límites de longitud, exclusión de la 321 y quitando "preserv". También: `/hadiz` decía "no he podido conectar" cuando solo quedaban hadices largos → ahora repite alguno ya visto. Añadido: transliteración en todo (`/transliteracion`), explicaciones sencillas, 7 temas nuevos de duas (agradecimiento, paciencia, conocimiento, decisiones, viaje, mañana y tarde, dormir) y conversación con IA (antes, a "no he entendido la pregunta" respondía "Anotado").
+
+- **11-12-2026:** el usuario cuenta que gracias al bot ha retomado la lectura del Corán, que tenía abandonada. Cambiada la transliteración a la de Quran.com (palabra por palabra, letra a letra) con leyenda de lectura; las transliteraciones con IA usan el mismo esquema.
 
 ## 12. Pendiente / ideas
 

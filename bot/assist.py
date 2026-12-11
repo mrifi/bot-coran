@@ -14,16 +14,21 @@ import unicodedata
 from . import ai
 from .config import Config
 
+TL_SCHEME = """Sistema de transliteración (el mismo que Quran.com, letra a letra): vocales largas con \
+macrón (ā, ī, ū); ث = th, ذ = dh, ش = sh, خ = kh, غ = gh; enfáticas con punto debajo: ح = ḥ, ص = ṣ, \
+ض = ḍ, ط = ṭ, ظ = ẓ; ع = ʿ; hamza = '; د = d, ز = z, ق = q; artículo con guion (al-, l-). Sin \
+asimilaciones fonéticas: cada letra árabe se ve en la transliteración."""
+
 RECITE_SYSTEM = """Te paso un hadiz en árabe que contiene una súplica (dua) o un dhikr. Extrae SOLO las \
 palabras que se recitan, copiándolas EXACTAMENTE del texto árabe que te paso, sin cambiar, corregir ni añadir \
-nada (omite la cadena de transmisión y el relato). Después escribe su transliteración latina para un \
-hispanohablante: ' para la 'ain y la hamza, vocales largas dobles (aa, ii, uu), sh, kh, th, dh, gh.
+nada (omite la cadena de transmisión y el relato). Después escribe su transliteración latina.
+""" + TL_SCHEME + """
 Responde SOLO JSON: {"arabe": "...", "transliteracion": "..."}
 Si no hay ninguna dua o dhikr que recitar, responde {"arabe": "", "transliteracion": ""}."""
 
-TRANSLIT_SYSTEM = """Translitera al alfabeto latino este texto árabe para que un hispanohablante pueda leerlo \
-en voz alta. No traduzcas, no resumas, no añadas nada. ' para la 'ain y la hamza; vocales largas dobles \
-(aa, ii, uu); sh, kh, th, dh, gh. Devuelve solo la transliteración."""
+TRANSLIT_SYSTEM = """Translitera al alfabeto latino este texto árabe para poder leerlo en voz alta. No traduzcas, \
+no resumas, no añadas nada. Devuelve solo la transliteración.
+""" + TL_SCHEME
 
 SIMPLE_SYSTEM = """Reescribe esta explicación de un hadiz en español muy sencillo, como se lo contarías a un \
 amigo que no ha estudiado religión.
@@ -76,7 +81,7 @@ class Assist:
 
     async def recitation(self, hid: str, hadeeth_ar: str) -> tuple[str, str] | None:
         """(árabe para recitar, transliteración) o None. Comprueba que el árabe es literal del hadiz."""
-        key = f"recita_{hid}"
+        key = f"recita2_{hid}"
         cached = self._load(key)
         if cached is not None:
             return (cached["arabe"], cached["tl"]) if cached else None
@@ -90,7 +95,7 @@ class Assist:
         return (arabe, tl) if ok else None
 
     async def transliterate(self, key: str, arabic: str) -> str | None:
-        cache_key = f"tl_{key}"
+        cache_key = f"tl2_{key}"
         cached = self._load(cache_key)
         if cached:
             return cached["tl"]

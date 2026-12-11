@@ -130,6 +130,21 @@ def dua_menu() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(rows)
 
 
+TL_LEGEND = (
+    "<b>Cómo leer la transliteración</b> (la de Quran.com, letra a letra):\n"
+    "• <b>ā ī ū</b>: vocal larga (alárgala)\n"
+    "• <b>th</b> = ث (como la z de «zapato» en España)\n"
+    "• <b>dh</b> = ذ (como la d suave de «nada») · <b>d</b> = د\n"
+    "• <b>z</b> = ز (z sonora, como una s zumbando) · <b>ẓ</b> = ظ (dh fuerte)\n"
+    "• <b>sh</b> = ش · <b>kh</b> = خ (como la j española) · <b>gh</b> = غ (como una r de garganta)\n"
+    "• <b>ḥ</b> = ح (h fuerte, desde la garganta) · <b>h</b> = ه (h suave, aspirada)\n"
+    "• <b>ṣ ḍ ṭ</b> = ص ض ط (s, d, t enfáticas, más graves)\n"
+    "• <b>q</b> = ق (k desde el fondo de la garganta)\n"
+    "• <b>ʿ</b> = ع (sonido de garganta) · <b>'</b> = hamza (pequeño corte de voz)\n"
+    "• <b>l-</b> / <b>al-</b> = el artículo «al»"
+)
+
+
 DUA_ALIASES = {
     "rizq": "rizq", "sustento": "rizq", "dinero": "rizq", "trabajo": "rizq",
     "proteccion": "proteccion", "protección": "proteccion",
@@ -537,7 +552,8 @@ class CoranBot:
         if arg not in ("on", "off", "si", "sí", "no"):
             estado = "activada" if self.translit() else "desactivada"
             await update.message.reply_text(
-                f"La transliteración está {estado}.\n/transliteracion on · /transliteracion off"
+                f"La transliteración está {estado}.\n/transliteracion on · /transliteracion off\n\n" + TL_LEGEND,
+                parse_mode=HTML,
             )
             return
         on = arg in ("on", "si", "sí")
@@ -553,7 +569,7 @@ class CoranBot:
             "/porcion — elegir cuánto lees cada día\n"
             "/hadiz — un hadiz con su dalil (fuente y grado)\n"
             "/dua — duas del Corán y la Sunna por tema (rizq, agradecimiento, protección, hidaya…)\n"
-            "/transliteracion on|off — mostrar cómo se pronuncia el árabe\n"
+            "/transliteracion — activarla/desactivarla y ver cómo se lee\n"
             "/posicion 18:1 — saltar a una aleya\n"
             "/ciudad Tetouan, Morocco — cambiar ciudad (horario de Fajr)\n"
             "/contexto texto — cuéntame qué estás viviendo\n"

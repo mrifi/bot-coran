@@ -177,6 +177,8 @@ def test_build_app(tmp_path, monkeypatch):
     monkeypatch.setenv("DATA_DIR", str(tmp_path))
     monkeypatch.setenv("TELEGRAM_TOKEN", "123456:ABCDEF")
     q = fake_quran()
+    for a in q.ayat:
+        a["tl_src"] = "quran.com"  # sin red en los tests
     with open(tmp_path / "quran_es.garcia.json", "w", encoding="utf-8") as f:
         json.dump(q.ayat, f)
     app = build_app(config_mod.load())
@@ -472,3 +474,61 @@ def test_new_dua_themes(bot, monkeypatch):
     for t in ("shukr", "sabr", "viaje", "dormir", "manana", "conocimiento"):
         assert t in themes, t
     assert DUA_ALIASES["agradecimiento"] == "shukr"
+
+
+# ---------- transliteración de quran.com ----------
+def fake_qc_get(sizes, fail_chapter=None):
+    calls = []
+
+    def get(url, params=None, timeout=None):
+        chapter = int(url.rstrip("/").split("/")[-1])
+        calls.append((chapter, params["page"]))
+        if chapter == fail_chapter:
+            raise RuntimeError("caído")
+        n, per, page = sizes[chapter - 1], params["per_page"], params["page"]
+        first = (page - 1) * per + 1
+        verses = [{"verse_key": f"{chapter}:{a}",
+                   "words": [{"char_type_name": "word", "transliteration": {"text": "dhālika"}},
+                             {"char_type_name": "word", "transliteration": {"text": f"w{chapter}:{a}"}},
+                             {"char_type_name": "end", "transliteration": {"text": None}}]}
+                  for a in range(first, min(first + per, n + 1))]
+        data = {"verses": verses, "pagination": {"total_pages": (n + per - 1) // per}}
+        return SimpleNamespace(raise_for_status=lambda: None, json=lambda: data)
+    get.calls = calls
+    return get
+
+
+def test_qc_translit_replaces_old_cache(tmp_path, monkeypatch):
+    from bot import quran as qmod
+    monkeypatch.setattr(qmod.time, "sleep", lambda s: None)
+    q = fake_quran()
+    for a in q.ayat:
+        a["tl"] = "Zaalikal Kitaabu"  # caché antigua de alquran.cloud
+    path = tmp_path / "quran_es.garcia.json"
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(q.ayat, f)
+    get = fake_qc_get(SIZES)
+    qmod.ensure_translit(q.ayat, str(path), get)
+    assert q.get(9)["tl"] == "dhālika w2:2" and q.get(9)["tl_src"] == "quran.com"
+    assert (2, 6) in get.calls  # Al-Baqara: 286 aleyas → 6 páginas de 50
+    with open(path, encoding="utf-8") as f:
+        assert json.load(f)[8]["tl"] == "dhālika w2:2"  # guardado
+    n_calls = len(get.calls)
+    qmod.ensure_translit(q.ayat, str(path), get)
+    assert len(get.calls) == n_calls  # ya no se vuelve a descargar
+
+
+def test_qc_translit_failure_keeps_old(tmp_path, monkeypatch):
+    from bot import quran as qmod
+    monkeypatch.setattr(qmod.time, "sleep", lambda s: None)
+    q = fake_quran()
+    qmod.ensure_translit(q.ayat, str(tmp_path / "x.json"), fake_qc_get(SIZES, fail_chapter=50))
+    assert q.get(1)["tl"] == "translit 1:1" and "tl_src" not in q.get(1)
+
+
+def test_translit_legend(bot):
+    replies = []
+    msg = SimpleNamespace(reply_text=lambda t, **kw: replies.append(t) or asyncio.sleep(0))
+    upd = SimpleNamespace(effective_user=SimpleNamespace(id=1), message=msg)
+    asyncio.run(bot.cmd_transliteracion(upd, SimpleNamespace(args=[])))
+    assert "dh</b> = ذ" in replies[-1] and "<b>d</b> = د" in replies[-1]

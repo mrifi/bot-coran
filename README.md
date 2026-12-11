@@ -10,7 +10,7 @@ Bot privado de Telegram que te manda cada día tu porción del Corán unos minut
 - **Botones**: ✅ Leído · 💡 Explícamela (resumen sencillo, no sustituye a un tafsir) · ➕ Más (otra porción del mismo tamaño).
 - **/hadiz**: un hadiz con texto árabe, traducción revisada, dalil (quién lo registró y grado) y botón de explicación de sabios. Fuente: [HadeethEnc](https://hadeethenc.com/es).
 - **/dua**: duas del Corán y de la Sunna por tema (rizq, agradecimiento, protección, perdón, hidaya, paciencia, ansiedad, salud, familia, conocimiento, decisiones, viaje, mañana y tarde, antes de dormir), siempre con su dalil.
-- **Transliteración** en cada aleya (edición `en.transliteration` de alquran.cloud) y en la parte recitable de las duas de la Sunna (aproximada con IA, comprobando que el árabe es literal del hadiz). Se activa o desactiva con `/transliteracion`.
+- **Transliteración** en cada aleya (la de Quran.com, palabra por palabra y letra a letra; leyenda en `/transliteracion`) y en la parte recitable de las duas de la Sunna (aproximada con IA, comprobando que el árabe es literal del hadiz). Se activa o desactiva con `/transliteracion`.
 - **Explicaciones sencillas**: la IA resume en lenguaje llano la explicación de los sabios de HadeethEnc, con botón para ver la original.
 - **Conversación**: si le escribes, entiende si es tu reflexión, algo de tu vida o una duda, y te contesta.
 - **Sin texto religioso inventado**: hadices y duas salen de fuentes verificadas, nunca de la IA.
@@ -72,6 +72,7 @@ Los datos (racha, progreso, notas) se guardan en `./data/bot.db`.
 ## Fuentes
 
 - Texto y traducciones: [api.alquran.cloud](https://alquran.cloud/api)
+- Transliteración: [api.quran.com](https://api-docs.quran.com) (palabra por palabra)
 - Horarios de rezo: [api.aladhan.com](https://aladhan.com/prayer-times-api)
 - Hadices y duas de la Sunna: [HadeethEnc.com](https://hadeethenc.com/es) (Enciclopedia de Hadices Traducidos)
 - El conteo de letras y hasanat es aproximado (letras árabes sin harakat).
